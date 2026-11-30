@@ -30,8 +30,15 @@ function __ccPproSerializeSequence(seq) {
 
   try {
     var pos = seq.getPlayerPosition();
-    if (pos && typeof pos.seconds === "number") {
-      playheadS = Math.max(0, pos.seconds - zeroS);
+    /* PPRO CC 2017–2018: pos is a tick-count string (like zeroPoint).
+       PPRO CC 2019+:     pos is an object { seconds: Number, ticks: String }.
+       Handle both. */
+    if (pos) {
+      if (typeof pos === "object" && typeof pos.seconds === "number") {
+        playheadS = Math.max(0, pos.seconds - zeroS);
+      } else if (typeof pos === "string" || typeof pos === "number") {
+        playheadS = Math.max(0, __ccPproTicksToSeconds(pos) - zeroS);
+      }
     }
   } catch (ePos) {}
 
@@ -288,58 +295,68 @@ function __ccPproNormalizePath(p) {
 }
 
 function __ccPproBindEncoderEvents() {
-  if (__ccPproEncoderBound || !app || !app.encoder || typeof app.encoder.bind !== "function") {
+  /* app.encoder.bind() was added in PPRO CC 2020 (v14). On older versions
+     (CC2019 / v13) the method does not exist; we skip binding and rely
+     entirely on file-existence polling in __ccPproGetRenderStatus. */
+  if (__ccPproEncoderBound) {
+    return;
+  }
+  if (!app || !app.encoder || typeof app.encoder.bind !== "function") {
     return;
   }
   __ccPproEncoderBound = true;
 
-  app.encoder.bind("onEncoderJobComplete", function (jobID, outputFilePath) {
-    var key = String(jobID || "");
-    var normOut = __ccPproNormalizePath(outputFilePath);
-    var i;
-    var jKey;
-    var job;
+  try {
+    app.encoder.bind("onEncoderJobComplete", function (jobID, outputFilePath) {
+      var key = String(jobID || "");
+      var normOut = __ccPproNormalizePath(outputFilePath);
+      var i;
+      var jKey;
+      var job;
 
-    if (__ccPproJobs[key]) {
-      __ccPproJobs[key].status = "complete";
-      if (outputFilePath) {
-        __ccPproJobs[key].outputPath = String(outputFilePath);
+      if (__ccPproJobs[key]) {
+        __ccPproJobs[key].status = "complete";
+        if (outputFilePath) {
+          __ccPproJobs[key].outputPath = String(outputFilePath);
+        }
+        return;
       }
-      return;
-    }
 
-    if (normOut) {
-      for (i = 0; i < __ccPproJobOrder.length; i++) {
-        jKey = __ccPproJobOrder[i];
-        job = __ccPproJobs[jKey];
-        if (job && job.status === "rendering" && __ccPproNormalizePath(job.outputPath) === normOut) {
-          job.status = "complete";
+      if (normOut) {
+        for (i = 0; i < __ccPproJobOrder.length; i++) {
+          jKey = __ccPproJobOrder[i];
+          job = __ccPproJobs[jKey];
+          if (job && job.status === "rendering" && __ccPproNormalizePath(job.outputPath) === normOut) {
+            job.status = "complete";
+            return;
+          }
+        }
+      }
+    });
+  } catch (eBind1) {}
+
+  try {
+    app.encoder.bind("onEncoderJobError", function (jobID, errorMessage) {
+      var key = String(jobID || "");
+      var i;
+      var job;
+      if (__ccPproJobs[key]) {
+        if (__ccPproJobs[key].status !== "cancelled") {
+          __ccPproJobs[key].status = "error";
+          __ccPproJobs[key].error = String(errorMessage || "Adobe Media Encoder failed.");
+        }
+        return;
+      }
+      for (i = __ccPproJobOrder.length - 1; i >= 0; i--) {
+        job = __ccPproJobs[__ccPproJobOrder[i]];
+        if (job && job.status === "rendering") {
+          job.status = "error";
+          job.error = String(errorMessage || "Adobe Media Encoder failed.");
           return;
         }
       }
-    }
-  });
-
-  app.encoder.bind("onEncoderJobError", function (jobID, errorMessage) {
-    var key = String(jobID || "");
-    var i;
-    var job;
-    if (__ccPproJobs[key]) {
-      if (__ccPproJobs[key].status !== "cancelled") {
-        __ccPproJobs[key].status = "error";
-        __ccPproJobs[key].error = String(errorMessage || "Adobe Media Encoder failed.");
-      }
-      return;
-    }
-    for (i = __ccPproJobOrder.length - 1; i >= 0; i--) {
-      job = __ccPproJobs[__ccPproJobOrder[i]];
-      if (job && job.status === "rendering") {
-        job.status = "error";
-        job.error = String(errorMessage || "Adobe Media Encoder failed.");
-        return;
-      }
-    }
-  });
+    });
+  } catch (eBind2) {}
 }
 
 function __ccPproStartRender(outputPath, workAreaOnly, targetId) {
@@ -419,6 +436,12 @@ function __ccPproGetRenderStatus(jobId) {
     try {
       fileSize = Number(outFile.length || 0);
     } catch (eLen) {}
+    /* File-poll promotion: on versions without encoder event binding,
+       the job stays "rendering" forever. If the file exists and is non-zero
+       we can safely promote to "complete" here. */
+    if (job.status === "rendering" && fileSize > 0) {
+      job.status = "complete";
+    }
   }
 
   return {

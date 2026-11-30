@@ -105,7 +105,8 @@ test('CSXS manifest, .debug, and classic script tags remain CEP file:// safe', (
   assert.match(manifest, /ExtensionBundleId="in\.crewcut\.nle"/);
   assert.match(manifest, /<Host Name="PPRO"/);
   assert.match(manifest, /<Host Name="AEFT"/);
-  assert.match(manifest, /<RequiredRuntime Name="CSXS" Version="11\.0"/);
+  /* CSXS 9.0 ships with CC 2019 (PPRO 13 / AEFT 16) — the lowest supported floor. */
+  assert.match(manifest, /<RequiredRuntime Name="CSXS" Version="9\.0"/);
   assert.match(manifest, /<MainPath>\.\/client\/index\.html<\/MainPath>/);
   assert.match(manifest, /<ScriptPath>\.\/host\/index\.jsx<\/ScriptPath>/);
   assert.match(manifest, /--enable-nodejs/);

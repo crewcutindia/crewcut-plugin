@@ -71,7 +71,7 @@
       var raw = cep.getHostEnvironment();
       var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       var appName = String((parsed && parsed.appName) || '').toUpperCase();
-      var host = appName.includes('AEFT') ? 'AEFT' : appName.includes('PPRO') ? 'PPRO' : appName || 'CEP';
+      var host = appName.indexOf('AEFT') !== -1 ? 'AEFT' : appName.indexOf('PPRO') !== -1 ? 'PPRO' : appName || 'CEP';
       var hostLabel =
         host === 'AEFT' ? 'After Effects' : host === 'PPRO' ? 'Premiere Pro' : 'Adobe Host';
       return {

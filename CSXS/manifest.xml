@@ -10,14 +10,17 @@
 
   <ExecutionEnvironment>
     <HostList>
-      <Host Name="PPRO" Version="[22.0,99.9]" />
-      <Host Name="AEFT" Version="[22.0,99.9]" />
+      <!-- PPRO: 13.0 = CC 2019, 14 = 2020, 15 = 2021, 22 = 2022, 23 = 2023, 24 = 2024, 25 = 2025 -->
+      <Host Name="PPRO" Version="[13.0,99.9]" />
+      <!-- AEFT: 16.0 = CC 2019, 17 = 2020, 18 = 2021, 22 = 2022, 23 = 2023, 24 = 2024, 25 = 2025 -->
+      <Host Name="AEFT" Version="[16.0,99.9]" />
     </HostList>
     <LocaleList>
       <Locale Code="All" />
     </LocaleList>
     <RequiredRuntimeList>
-      <RequiredRuntime Name="CSXS" Version="11.0" />
+      <!-- CSXS 9 ships with CC 2019 (PPRO 13 / AEFT 16); 10 = CC2020; 11 = CC2021+ -->
+      <RequiredRuntime Name="CSXS" Version="9.0" />
     </RequiredRuntimeList>
   </ExecutionEnvironment>
 

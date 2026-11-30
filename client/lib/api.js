@@ -4,17 +4,22 @@
   var DEFAULT_API_BASE_URL = 'https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1';
   var DEFAULT_APP_ORIGIN = 'https://beta.crewcut.in';
 
-  class CrewCutApiError extends Error {
-    constructor(message, opts) {
-      super(message);
-      var o = opts || {};
-      this.name = 'CrewCutApiError';
-      this.status = o.status || 0;
-      this.code = o.code || 'API_ERROR';
-      this.planId = o.planId || null;
-      this.details = o.details || null;
-    }
+  /* ES5-compatible error subclass – CEF/Chromium <55 (CC 2017–2018) does
+     not support `class ... extends Error`. Using prototype chain instead. */
+  function CrewCutApiError(message, opts) {
+    var o = opts || {};
+    // Call Error as a plain function so the stack trace is set correctly
+    var base = new Error(message);
+    this.message = base.message;
+    this.stack = base.stack;
+    this.name = 'CrewCutApiError';
+    this.status = o.status || 0;
+    this.code = o.code || 'API_ERROR';
+    this.planId = o.planId || null;
+    this.details = o.details || null;
   }
+  CrewCutApiError.prototype = Object.create(Error.prototype);
+  CrewCutApiError.prototype.constructor = CrewCutApiError;
 
   function createApiClient(options) {
     var opts = options || {};

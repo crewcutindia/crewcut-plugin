@@ -242,11 +242,20 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
 
   for (i = 1; i <= rq.numItems; i++) {
     existingItem = rq.item(i);
-    if (
-      existingItem &&
-      existingItem.render &&
-      (typeof RQItemStatus === "undefined" || existingItem.status === RQItemStatus.QUEUED)
-    ) {
+    /* RQItemStatus.QUEUED = 2 in CC; on older AE the enum may not exist.
+       We read .status numerically and also check .render (CC) or treat any
+       non-done item as pauseable. */
+    var isQueued = false;
+    try {
+      var statusVal = existingItem && existingItem.status;
+      if (typeof RQItemStatus !== "undefined") {
+        isQueued = statusVal === RQItemStatus.QUEUED;
+      } else {
+        /* Older AE: status is a Number — 0=queued, 1=rendering, 2=done, 3=err */
+        isQueued = (typeof statusVal === "number" && (statusVal === 0 || statusVal === 1));
+      }
+    } catch (eSt) {}
+    if (existingItem && isQueued) {
       try {
         existingItem.render = false;
         pausedExisting.push(existingItem);
@@ -270,7 +279,12 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
   } catch (eSpan) {}
 
   om = rqItem.outputModule(1);
-  picked = __ccAeftPickOutputTemplate(om.templates);
+  /* om.templates may be null/undefined on older AE (CS6, CC2014) */
+  var omTemplateList;
+  try {
+    omTemplateList = om.templates;
+  } catch (eOmT) {}
+  picked = __ccAeftPickOutputTemplate(omTemplateList || []);
   targetPath = __ccAeftSwapExt(outputPath, picked.ext);
   outFile = new File(targetPath);
   if (outFile.parent && !outFile.parent.exists) {
@@ -354,9 +368,55 @@ function __ccAeftExtractIds(text, map) {
   }
 }
 
+function __ccAeftHasCompMarkerProperty(comp) {
+  /* comp.markerProperty exists since AE CC 2017 (v14.0).
+     Older versions (CS6–CC2015.3) have no composition-level markerProperty. */
+  try {
+    return comp && typeof comp.markerProperty !== "undefined" && comp.markerProperty !== null;
+  } catch (e) {
+    return false;
+  }
+}
+
+/* Fallback for AE versions that lack comp.markerProperty: attach markers to
+   a null layer named "_CC_Markers". This keeps existing markers intact across
+   re-syncs and is fully ES3-safe. */
+function __ccAeftGetOrCreateMarkerLayer(comp) {
+  var i;
+  var layer;
+  for (i = 1; i <= comp.numLayers; i++) {
+    layer = comp.layer(i);
+    if (layer && layer.name === "_CC_Markers") {
+      return layer;
+    }
+  }
+  /* Add a null object layer that spans the whole comp */
+  layer = comp.layers.addNull(comp.duration || 1);
+  layer.name = "_CC_Markers";
+  layer.enabled = false;
+  return layer;
+}
+
+function __ccAeftExtractIdsFromLayer(layer, map) {
+  var mp;
+  var k;
+  var keyVal;
+  try {
+    mp = layer.property("ADBE Marker");
+    if (!mp) { return; }
+    for (k = 1; k <= mp.numKeys; k++) {
+      try {
+        keyVal = mp.keyValue(k);
+        if (keyVal && keyVal.comment) {
+          __ccAeftExtractIds(keyVal.comment, map);
+        }
+      } catch (eK) {}
+    }
+  } catch (eMp) {}
+}
+
 function __ccAeftSyncMarkers(comments, targetId) {
   var comp = __ccAeftRequireActiveComp(targetId);
-  var mp = comp.markerProperty;
   var list = comments instanceof Array ? comments : [];
   var existing = {};
   var k;
@@ -369,20 +429,46 @@ function __ccAeftSyncMarkers(comments, targetId) {
   var mv;
   var added = 0;
   var skipped = 0;
+  var useCompMarkers = __ccAeftHasCompMarkerProperty(comp);
+  var mp; /* Property object – comp.markerProperty or layer marker prop */
+  var markerLayer;
 
-  if (!mp) {
-    throw new Error("Composition marker property is unavailable.");
-  }
-
-  for (k = 1; k <= mp.numKeys; k++) {
-    keyVal = mp.keyValue(k);
-    if (keyVal && keyVal.comment) {
-      __ccAeftExtractIds(keyVal.comment, existing);
+  if (useCompMarkers) {
+    mp = comp.markerProperty;
+    /* Should not happen, but guard anyway */
+    if (!mp) {
+      throw new Error("Composition marker property is unavailable.");
+    }
+    for (k = 1; k <= mp.numKeys; k++) {
+      try {
+        keyVal = mp.keyValue(k);
+        if (keyVal && keyVal.comment) {
+          __ccAeftExtractIds(keyVal.comment, existing);
+        }
+      } catch (eK) {}
+    }
+  } else {
+    /* Older AE: scan the helper null layer for existing cc: tags */
+    var existingLayer;
+    for (var li = 1; li <= comp.numLayers; li++) {
+      var candidate = comp.layer(li);
+      if (candidate && candidate.name === "_CC_Markers") {
+        existingLayer = candidate;
+        break;
+      }
+    }
+    if (existingLayer) {
+      __ccAeftExtractIdsFromLayer(existingLayer, existing);
     }
   }
 
   app.beginUndoGroup("CrewCut Sync Markers");
   try {
+    if (!useCompMarkers) {
+      markerLayer = __ccAeftGetOrCreateMarkerLayer(comp);
+      mp = markerLayer.property("ADBE Marker");
+    }
+
     for (i = 0; i < list.length; i++) {
       item = list[i];
       if (!item) {
@@ -414,7 +500,18 @@ function __ccAeftSyncMarkers(comments, targetId) {
       try {
         mv.chapter = String(item.author || item.authorName || "Client") + (item.voiceNoteUrl ? " [Voice]" : "");
       } catch (eChap) {}
-      mp.setValueAtTime(t, mv);
+
+      try {
+        mp.setValueAtTime(t, mv);
+      } catch (eSet) {
+        /* Some older AE builds throw if the time is exactly comp.duration;
+           clamp to one frame before the end and retry. */
+        try {
+          var fps = Number(comp.frameRate || 24);
+          var safet = Math.max(0, t - (1 / fps));
+          mp.setValueAtTime(safet, mv);
+        } catch (eRetry) {}
+      }
       existing[id] = true;
       added++;
     }
