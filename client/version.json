@@ -1,6 +1,6 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-11-13T17:39:00Z",
-  "changelog": "Added interactive voice note audio player with scrub bar and timeline marker sync."
+  "publishedAt": "2026-12-07T00:00:00Z",
+  "changelog": "Review links and saved app settings now use app.crewcut.in, including installations updated over the air."
 }

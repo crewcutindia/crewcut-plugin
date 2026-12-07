@@ -2,7 +2,19 @@
   var Format = root.CrewCutFormat || (typeof require === 'function' ? require('./format.js') : null);
 
   var DEFAULT_API_BASE_URL = 'https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1';
-  var DEFAULT_APP_ORIGIN = 'https://beta.crewcut.in';
+  var DEFAULT_APP_ORIGIN = 'https://app.crewcut.in';
+
+  function migrateAppUrl(value) {
+    if (typeof value !== 'string') return value;
+    try {
+      var url = new URL(value);
+      if (url.origin === 'https://beta.crewcut.in') {
+        url.hostname = 'app.crewcut.in';
+        return url.href;
+      }
+    } catch (_) {}
+    return value;
+  }
 
   /* ES5-compatible error subclass – CEF/Chromium <55 (CC 2017–2018) does
      not support `class ... extends Error`. Using prototype chain instead. */
@@ -96,6 +108,15 @@
         throw new CrewCutApiError(serverMsg, { status: res.status, code: 'SERVER_ERROR', details: data });
       }
 
+      // Older backend deployments can still return links on the retired beta origin.
+      if (data) {
+        if (data.reviewUrl) data.reviewUrl = migrateAppUrl(data.reviewUrl);
+        if (Array.isArray(data.recentVideos)) {
+          data.recentVideos.forEach(function (video) {
+            if (video && video.reviewUrl) video.reviewUrl = migrateAppUrl(video.reviewUrl);
+          });
+        }
+      }
       return data;
     }
 
@@ -139,6 +160,7 @@
   var exported = {
     DEFAULT_API_BASE_URL: DEFAULT_API_BASE_URL,
     DEFAULT_APP_ORIGIN: DEFAULT_APP_ORIGIN,
+    migrateAppUrl: migrateAppUrl,
     CrewCutApiError: CrewCutApiError,
     createApiClient: createApiClient,
   };

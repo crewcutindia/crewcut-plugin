@@ -4,6 +4,23 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
+  // Existing OTA installations only receive app.js and styles.css, not lib updates.
+  function migrateAppUrl(value) {
+    if (typeof value !== 'string') return value;
+    try {
+      var url = new URL(value);
+      if (url.origin === 'https://beta.crewcut.in') {
+        url.hostname = 'app.crewcut.in';
+        return url.href;
+      }
+    } catch (_) {}
+    return value;
+  }
+
+  function appOrigin(value) {
+    return Format.normalizeBaseUrl(migrateAppUrl(value), 'https://app.crewcut.in');
+  }
+
   var el = {
     hostBadge: document.getElementById('host-badge'),
     headerActions: document.getElementById('header-actions'),
@@ -84,6 +101,7 @@
   };
 
   var config = Cep.loadConfig();
+  config.appOrigin = appOrigin(config.appOrigin);
   var keyTouched = false;
   var announceTimer = null;
 
@@ -785,6 +803,7 @@
       }
 
       var result = await tusHandle.promise;
+      result.reviewUrl = migrateAppUrl(result.reviewUrl);
       lastUploadResult = result;
       hideProgressUI();
       el.resultCutTitle.textContent = result.title || 'Cut uploaded';
@@ -830,14 +849,15 @@
 
   async function resolveReviewUrlForCut(cut) {
     if (!cut) return null;
-    if (cut.reviewUrl) return cut.reviewUrl;
+    if (cut.reviewUrl) return migrateAppUrl(cut.reviewUrl);
     var res = await makeClient().getOrCreateReviewLink(cut.id);
-    cut.reviewUrl = res.reviewUrl;
+    cut.reviewUrl = migrateAppUrl(res.reviewUrl);
     cut.reviewToken = res.reviewToken;
-    return res.reviewUrl;
+    return cut.reviewUrl;
   }
 
   async function connectAndLoadContext(candidateConfig) {
+    candidateConfig.appOrigin = appOrigin(candidateConfig.appOrigin);
     var client = Api.createApiClient({
       apiBaseUrl: candidateConfig.apiBaseUrl,
       apiKey: candidateConfig.apiKey,
@@ -929,7 +949,7 @@
       var nextConfig = {
         apiKey: el.apiKeyInput.value.trim(),
         apiBaseUrl: Format.normalizeBaseUrl(el.apiBaseInput.value, config.apiBaseUrl),
-        appOrigin: Format.normalizeBaseUrl(el.appOriginInput.value, config.appOrigin),
+        appOrigin: appOrigin(el.appOriginInput.value || config.appOrigin),
       };
 
       el.btnLinkAccount.disabled = true;
@@ -952,7 +972,7 @@
     });
 
     el.btnOpenKeysPage.addEventListener('click', function () {
-      var origin = Format.normalizeBaseUrl(el.appOriginInput.value, config.appOrigin);
+      var origin = appOrigin(el.appOriginInput.value || config.appOrigin);
       Cep.openExternalUrl(origin + '/account#integrations');
     });
 
