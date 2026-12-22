@@ -1,10 +1,10 @@
 {
-  "version": "1.0.4",
+  "version": "1.0.5",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-22T09:20:00Z",
-  "changelog": "Starter plan (25 GB) is now included, account header shows username instead of email, and added an in-panel version & status footer with safer OTA updates and render cleanup.",
+  "publishedAt": "2026-12-22T18:20:00Z",
+  "changelog": "Added profile avatar (with initials fallback) and verified blue tick badge next to username, and removed the masked API key line.",
   "sha256": {
-    "app.js": "3d1a51de65da855baaf90cb419bc2e6c0deab7d93670fabd434997a6ab543c0d",
-    "styles.css": "6e4fdb6a9db3594667bd1afa4a307d271b69fabdd38c9c70c1777d8cc96070ac"
+    "app.js": "3578307a34952a3ec4e05eef3182b0ae86028b9eef97ff1c77df3fed5a3b7965",
+    "styles.css": "1af20b4a8fac1e54efb21ad3b22743fa006bd8bf93aa7a4ff45d2df5777fd27f"
   }
 }

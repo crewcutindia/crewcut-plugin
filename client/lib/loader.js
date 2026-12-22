@@ -5,7 +5,7 @@
  * optional SHA-256 verification, and safe DOM text updates (no innerHTML).
  */
 (function (root) {
-  var LOCAL_VERSION = '1.0.4';
+  var LOCAL_VERSION = '1.0.5';
   var REMOTE_BASE = 'https://crewcutindia.github.io/crewcut-plugin/client';
   var CHECK_TIMEOUT_MS = 2500;
   var SEMVER_RE = /^\d+\.\d+\.\d+$/;

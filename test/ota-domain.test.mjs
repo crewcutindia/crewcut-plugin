@@ -139,6 +139,7 @@ test('OTA app migrates settings, existing links, username display, UI patches, a
       resolve: resolveReviewUrlForCut,
       upload: startUploadFlow,
       username: displayUsername,
+      identity: renderUserIdentity,
       patchUi: applyOtaUiPatches,
       result: function () { return lastUploadResult; }
     };
@@ -151,6 +152,29 @@ test('OTA app migrates settings, existing links, username display, UI patches, a
   assert.equal(context.testFlows.username({ name: 'ishantyu123456', email: 'ishantyu123456@gmail.com' }), 'ishantyu123456');
   assert.equal(context.testFlows.username({ email: 'editor@crewcut.in' }), 'editor');
   assert.equal(context.testFlows.username({}), 'Creator');
+
+  // Profile avatar, verified blue tick, and removed masked API key
+  const html = fs.readFileSync(new URL('../client/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /id="user-key-mask"/);
+  assert.match(html, /id="user-avatar"/);
+  assert.match(html, /id="user-verified-badge"/);
+  assert.match(html, /#0095F6/);
+
+  context.testFlows.identity({
+    name: 'ishh_yeahh',
+    email: 'ishantyu123456@gmail.com',
+    avatarUrl: 'https://lh3.googleusercontent.com/a/avatar.png',
+    isVerified: true,
+    plan: 'studio',
+  });
+  assert.equal(elements.get('user-email').textContent, 'ishh_yeahh');
+  assert.equal(elements.get('user-verified-badge').hidden, false);
+  assert.equal(elements.get('user-avatar').options[0].src, 'https://lh3.googleusercontent.com/a/avatar.png');
+  assert.equal(elements.get('user-avatar').options[0].referrerPolicy, 'no-referrer');
+
+  context.testFlows.identity({ name: 'Jane Doe', avatarUrl: 'javascript:alert(1)', isVerified: false, plan: 'free' });
+  assert.equal(elements.get('user-avatar').textContent, 'JD');
+  assert.equal(elements.get('user-verified-badge').hidden, true);
 
   // Legacy HTML copy patched in place by OTA app.js
   context.testFlows.patchUi();
@@ -180,8 +204,8 @@ test('OTA updater applies newer valid update atomically, avoids loops, checks sh
   assert.equal(metadata.sha256['app.js'], sha256(app));
   assert.equal(metadata.sha256['styles.css'], sha256(css));
 
-  // 1. Upgrades 1.0.3 -> 1.0.4 atomically with safe textContent toast
-  const s1 = createUpdaterSandbox({ remoteMeta: metadata, localVersion: '1.0.3', appText: app, cssText: css });
+  // 1. Upgrades 1.0.4 -> 1.0.5 atomically with safe textContent toast
+  const s1 = createUpdaterSandbox({ remoteMeta: metadata, localVersion: '1.0.4', appText: app, cssText: css });
   await s1.updater.checkAndApplyUpdates();
   assert.equal(s1.files.get('/extension/client/app.js'), app);
   assert.equal(JSON.parse(s1.files.get('/extension/client/version.json')).version, metadata.version);
@@ -190,14 +214,14 @@ test('OTA updater applies newer valid update atomically, avoids loops, checks sh
   assert.equal(s1.toasts[0].innerHTML, undefined);
   assert.match(s1.toasts[0].textContent, new RegExp(metadata.version.replace(/\./g, '\\.')));
 
-  // 2. Subsequent check sees local version.json 1.0.4 and does NOT re-download or spam toast
+  // 2. Subsequent check sees local version.json 1.0.5 and does NOT re-download or spam toast
   await s1.updater.checkAndApplyUpdates();
   assert.equal(s1.updater.getStatus().state, 'current');
   assert.equal(s1.toasts.length, 1);
 
   // 3. Rejects mismatched SHA-256 without overwriting local files
   const badHash = Object.assign({}, metadata, {
-    version: '1.0.5',
+    version: '1.0.6',
     sha256: { 'app.js': '0'.repeat(64), 'styles.css': sha256(css) },
   });
   const s2 = createUpdaterSandbox({ remoteMeta: badHash, localVersion: metadata.version, appText: app, cssText: css });

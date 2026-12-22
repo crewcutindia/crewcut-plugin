@@ -1,6 +1,6 @@
 {
   "name": "crewcut-nle-plugin",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "CrewCut Adobe CEP extension for Premiere Pro and After Effects",
   "scripts": {

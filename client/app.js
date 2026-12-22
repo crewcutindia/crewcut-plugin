@@ -4,7 +4,7 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.4';
+  var APP_VERSION = '1.0.5';
 
   // Existing OTA installations only receive app.js and styles.css, not lib updates.
   function migrateAppUrl(value) {
@@ -47,8 +47,9 @@
     btnComparePlans: document.getElementById('btn-compare-plans'),
     btnSwitchKey: document.getElementById('btn-switch-key'),
 
+    userAvatar: document.getElementById('user-avatar'),
     userEmail: document.getElementById('user-email'),
-    userKeyMask: document.getElementById('user-key-mask'),
+    userVerifiedBadge: document.getElementById('user-verified-badge'),
     userPlanBadge: document.getElementById('user-plan-badge'),
     storageNumbers: document.getElementById('storage-numbers'),
     storageTrack: document.getElementById('storage-track'),
@@ -140,6 +141,68 @@
     var email = user && typeof user.email === 'string' ? user.email.trim() : '';
     if (email) return email.split('@')[0];
     return 'Creator';
+  }
+
+  function displayInitials(name, email) {
+    var parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    var initials = parts.map(function (p) { return p.charAt(0); }).slice(0, 2).join('');
+    if (!initials && email) initials = String(email).charAt(0);
+    return (initials || 'C').toUpperCase();
+  }
+
+  function safeAvatarUrl(raw) {
+    if (typeof raw !== 'string') return '';
+    var trimmed = raw.trim();
+    return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+  }
+
+  function createVerifiedBadgeElement() {
+    var badge = document.createElement('span');
+    badge.id = 'user-verified-badge';
+    badge.className = 'verified-badge';
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', 'Verified user');
+    badge.title = 'Verified user';
+    badge.hidden = true;
+    badge.innerHTML =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="#0095F6" d="M12 0.8l2.7 1.5 3.1-.2 1.5 2.7 2.7 1.5-.2 3.1 1.5 2.7-1.5 2.7.2 3.1-2.7 1.5-1.5 2.7-3.1-.2-2.7 1.5-2.7-1.5-3.1.2-1.5-2.7-2.7-1.5.2-3.1L.7 12l1.5-2.7L2 6.2l2.7-1.5 1.5-2.7 3.1.2z"/>' +
+      '<path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="m7.5 12.2 3 3 6-6.2"/>' +
+      '</svg>';
+    return badge;
+  }
+
+  function renderUserIdentity(user) {
+    var username = displayUsername(user);
+    var email = user && user.email ? String(user.email) : '';
+    var initials = displayInitials(username, email);
+    el.userEmail.textContent = username;
+    el.userEmail.title = email || username;
+
+    if (el.userAvatar) {
+      el.userAvatar.textContent = '';
+      var avatarSrc = safeAvatarUrl(user && user.avatarUrl);
+      if (avatarSrc) {
+        var img = document.createElement('img');
+        img.src = avatarSrc;
+        img.alt = username;
+        img.referrerPolicy = 'no-referrer';
+        img.addEventListener('error', function () {
+          el.userAvatar.textContent = initials;
+        });
+        el.userAvatar.appendChild(img);
+      } else {
+        el.userAvatar.textContent = initials;
+      }
+    }
+
+    if (el.userVerifiedBadge) {
+      var planId = String((user && user.plan) || '').toLowerCase().trim();
+      var verified = user && typeof user.isVerified === 'boolean'
+        ? user.isVerified
+        : (planId === 'starter' || planId === 'plus' || planId === 'studio');
+      el.userVerifiedBadge.hidden = !verified;
+    }
   }
 
   function makeClient() {
@@ -945,10 +1008,7 @@
     var data = await client.getContext();
     config = Cep.saveConfig(candidateConfig);
 
-    var username = displayUsername(data.user);
-    el.userEmail.textContent = username;
-    el.userEmail.title = (data.user && data.user.email) || username;
-    el.userKeyMask.textContent = Format.maskApiKey(config.apiKey);
+    renderUserIdentity(data.user);
     el.userPlanBadge.textContent = Format.formatPlanName(data.user && data.user.plan);
     renderStorage(data.user);
     renderFolders(data.folders);
@@ -1313,6 +1373,35 @@
     }
     if (el.btnComparePlans && /Plus & Studio/i.test(el.btnComparePlans.textContent || '')) {
       el.btnComparePlans.textContent = 'Compare plans';
+    }
+
+    var legacyKeyMask = document.getElementById('user-key-mask');
+    if (legacyKeyMask && legacyKeyMask.parentNode) {
+      legacyKeyMask.parentNode.removeChild(legacyKeyMask);
+    }
+
+    if (el.userEmail && (!el.userAvatar || !el.userVerifiedBadge)) {
+      var meta = el.userEmail.parentNode;
+      if (meta && meta.classList && meta.classList.contains('identity-meta')) {
+        if (!el.userAvatar) {
+          var avatar = document.createElement('div');
+          avatar.id = 'user-avatar';
+          avatar.className = 'user-avatar';
+          avatar.setAttribute('aria-hidden', 'true');
+          avatar.textContent = 'C';
+          meta.insertBefore(avatar, el.userEmail);
+          el.userAvatar = avatar;
+        }
+        if (!el.userVerifiedBadge) {
+          var nameRow = document.createElement('div');
+          nameRow.className = 'user-name-row';
+          meta.insertBefore(nameRow, el.userEmail);
+          nameRow.appendChild(el.userEmail);
+          var badge = createVerifiedBadgeElement();
+          nameRow.appendChild(badge);
+          el.userVerifiedBadge = badge;
+        }
+      }
     }
 
     if (!el.btnVersionInfo || !el.runtimeStatus || !el.statusDetails) {
