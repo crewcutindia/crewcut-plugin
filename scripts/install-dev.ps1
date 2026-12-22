@@ -24,8 +24,8 @@ if ($Uninstall) {
   exit 0
 }
 
-# 1. Enable unsigned CEP extension loading for CSXS 11 & 12
-foreach ($ver in @('11', '12')) {
+# 1. Enable unsigned CEP extension loading for CSXS 9-16 (CC 2019+)
+foreach ($ver in @('9', '10', '11', '12', '13', '14', '15', '16')) {
   $regPath = "HKCU:\Software\Adobe\CSXS.$ver"
   if (-not (Test-Path $regPath)) {
     New-Item -Path $regPath -Force | Out-Null

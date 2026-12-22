@@ -269,9 +269,55 @@ test('ExtendScript PPRO seek, AME status, and idempotent marker sync work under 
   const startJob = JSON.parse(vm.runInContext('__ccOk(__ccPproStartRender("C:/tmp/out.mp4", true))', ameCtx));
   assert.equal(startJob.data.status, 'rendering');
   assert.equal(startJob.data.jobId, 'job-42');
+  // Non-empty file being written must NOT promote early when encoder events are bound
+  const statusDuringWrite = JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-42"))', ameCtx));
+  assert.equal(statusDuringWrite.data.status, 'rendering');
   listeners.onEncoderJobComplete('ame-internal-id', 'c:\\tmp\\out.mp4');
   const statusAfter = JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-42"))', ameCtx));
   assert.equal(statusAfter.data.status, 'complete');
+
+  // Without app.encoder.bind (CC 2019), wait for 4 consecutive identical non-zero polls
+  let mockFileSize = 1024;
+  function GrowingFile(p) {
+    this.fsName = p;
+    this.name = p.split('/').pop();
+    this.exists = p.endsWith('.epr') || p.endsWith('legacy.mp4');
+    this.length = mockFileSize;
+    this.parent = { exists: true, create() {} };
+  }
+  function LegacyFolder(p) {
+    this.fsName = p;
+    this.exists = p.indexOf('MediaIO/systempresets') !== -1;
+    this.parent = p === 'C:/Adobe/Premiere' ? new LegacyFolder('C:/Adobe') : null;
+    this.getFiles = () => (p.indexOf('MediaIO/systempresets') !== -1
+      ? [new GrowingFile('C:/Adobe/Premiere/MediaIO/systempresets/Match Source - High bitrate.epr')]
+      : []);
+  }
+  const legacyCtx = vm.createContext({
+    BridgeTalk: { appName: 'premierepro' },
+    Folder: LegacyFolder,
+    File: GrowingFile,
+    app: {
+      path: 'C:/Adobe/Premiere/Adobe Premiere Pro.exe',
+      encoder: {
+        ENCODE_IN_TO_OUT: 1,
+        ENCODE_ENTIRE: 0,
+        launchEncoder() {},
+        encodeSequence: () => 'job-legacy',
+        startBatch() {},
+      },
+      project: { name: 'Spot.prproj', activeSequence: { name: 'Spot 30s' } },
+    },
+  });
+  vm.runInContext(sources.common, legacyCtx);
+  vm.runInContext(sources.ppro, legacyCtx);
+  vm.runInContext('__ccOk(__ccPproStartRender("C:/tmp/legacy.mp4", false))', legacyCtx);
+  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
+  mockFileSize = 4096;
+  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
+  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
+  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
+  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'complete');
 });
 
 test('ExtendScript AEFT seek and idempotent marker sync work under ES3 vm', () => {

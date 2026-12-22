@@ -1,6 +1,10 @@
 {
-  "version": "1.0.3",
+  "version": "1.0.4",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-07T00:00:00Z",
-  "changelog": "Review links and saved app settings now use app.crewcut.in, including installations updated over the air."
+  "publishedAt": "2026-12-22T09:20:00Z",
+  "changelog": "Starter plan (25 GB) is now included, account header shows username instead of email, and added an in-panel version & status footer with safer OTA updates and render cleanup.",
+  "sha256": {
+    "app.js": "3d1a51de65da855baaf90cb419bc2e6c0deab7d93670fabd434997a6ab543c0d",
+    "styles.css": "6e4fdb6a9db3594667bd1afa4a307d271b69fabdd38c9c70c1777d8cc96070ac"
+  }
 }

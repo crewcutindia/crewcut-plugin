@@ -439,6 +439,8 @@
   }
 
   var exported = {
+    getCepRuntime: getCepRuntime,
+    getNodeRequire: getNodeRequire,
     getHostEnvironment: getHostEnvironment,
     evalScript: evalScript,
     getHostContext: getHostContext,

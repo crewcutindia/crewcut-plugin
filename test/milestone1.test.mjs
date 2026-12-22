@@ -28,6 +28,7 @@ test('format helpers match CrewCut binary GiB and timecode specs', () => {
   assert.equal(formatTimecode(0), '0:00');
   assert.equal(formatTimecode(94.8), '1:34');
   assert.equal(formatTimecode(3665), '1:01:05');
+  assert.equal(formatPlanName('starter'), 'Starter');
   assert.equal(formatPlanName('plus'), 'Plus');
   assert.equal(formatPlanName('STUDIO'), 'Studio');
   assert.equal(validateApiKeyFormat('cc_live_0123456789abcdef0123456789abcdef'), true);
@@ -71,14 +72,14 @@ test('API client sends x-crewcut-api-key and handles 200 / 401 / 403 / 500 respo
   const restrictedClient = createApiClient({
     apiKey: 'cc_live_0123456789abcdef0123456789abcdef',
     fetchImpl: mockFetch(403, {
-      error: 'Plus or Studio required',
+      error: 'The Adobe Premiere Pro & After Effects plugin requires a Starter, Plus, or Studio plan.',
       nlePluginRestricted: true,
-      planId: 'starter',
+      planId: 'free',
     }),
   });
   await assert.rejects(
     () => restrictedClient.getContext(),
-    (err) => err instanceof CrewCutApiError && err.code === 'PLAN_RESTRICTED' && err.planId === 'starter'
+    (err) => err instanceof CrewCutApiError && err.code === 'PLAN_RESTRICTED' && err.planId === 'free'
   );
 
   const unauthClient = createApiClient({
@@ -111,6 +112,10 @@ test('CSXS manifest, .debug, and classic script tags remain CEP file:// safe', (
   assert.match(manifest, /<ScriptPath>\.\/host\/index\.jsx<\/ScriptPath>/);
   assert.match(manifest, /--enable-nodejs/);
   assert.match(manifest, /<Menu>CrewCut<\/Menu>/);
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const ver = JSON.parse(fs.readFileSync(path.join(repoRoot, 'client', 'version.json'), 'utf8'));
+  assert.equal(pkg.version, ver.version);
+  assert.match(manifest, new RegExp(`ExtensionBundleVersion="${ver.version.replace(/\./g, '\\.')}"`));
 
   const debugXml = fs.readFileSync(path.join(repoRoot, '.debug'), 'utf8');
   assert.match(debugXml, /<Host Name="PPRO" Port="8088"/);

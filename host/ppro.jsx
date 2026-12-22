@@ -304,7 +304,6 @@ function __ccPproBindEncoderEvents() {
   if (!app || !app.encoder || typeof app.encoder.bind !== "function") {
     return;
   }
-  __ccPproEncoderBound = true;
 
   try {
     app.encoder.bind("onEncoderJobComplete", function (jobID, outputFilePath) {
@@ -333,6 +332,7 @@ function __ccPproBindEncoderEvents() {
         }
       }
     });
+    __ccPproEncoderBound = true;
   } catch (eBind1) {}
 
   try {
@@ -405,7 +405,9 @@ function __ccPproStartRender(outputPath, workAreaOnly, targetId) {
     status: "rendering",
     outputPath: outFile.fsName,
     presetPath: presetPath,
-    error: ""
+    error: "",
+    lastFileSize: -1,
+    stablePolls: 0
   };
   __ccPproJobOrder.push(key);
 
@@ -436,11 +438,18 @@ function __ccPproGetRenderStatus(jobId) {
     try {
       fileSize = Number(outFile.length || 0);
     } catch (eLen) {}
-    /* File-poll promotion: on versions without encoder event binding,
-       the job stays "rendering" forever. If the file exists and is non-zero
-       we can safely promote to "complete" here. */
-    if (job.status === "rendering" && fileSize > 0) {
-      job.status = "complete";
+    /* Wait for onEncoderJobComplete whenever encoder events are bound; only
+       fall back to size stability on older hosts without app.encoder.bind. */
+    if (!__ccPproEncoderBound && job.status === "rendering" && fileSize > 0) {
+      if (fileSize === job.lastFileSize) {
+        job.stablePolls = (job.stablePolls || 0) + 1;
+        if (job.stablePolls >= 4) {
+          job.status = "complete";
+        }
+      } else {
+        job.lastFileSize = fileSize;
+        job.stablePolls = 1;
+      }
     }
   }
 
@@ -495,29 +504,6 @@ function __ccPproSeek(seconds, targetId) {
   seq.setPlayerPosition(String(targetTicks));
 
   return { seekSeconds: Math.round(clampedS * 1000) / 1000 };
-}
-
-function __ccExtractCommentIds(text, map) {
-  var str = String(text || "");
-  var idx = 0;
-  var start;
-  var end;
-  var id;
-  while (idx < str.length) {
-    start = str.indexOf("[cc:", idx);
-    if (start === -1) {
-      break;
-    }
-    end = str.indexOf("]", start + 4);
-    if (end === -1) {
-      break;
-    }
-    id = str.substring(start + 4, end);
-    if (id) {
-      map[id] = true;
-    }
-    idx = end + 1;
-  }
 }
 
 function __ccPproSyncMarkers(comments, targetId) {

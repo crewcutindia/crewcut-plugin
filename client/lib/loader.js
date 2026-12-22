@@ -1,51 +1,90 @@
 /**
  * CrewCut Cloud Auto-Updater (OTA)
- * Checks GitHub Pages for the latest app.js, styles.css, and version.json.
- * If a newer version is published, it updates the local files in CEP AppData.
+ * Checks GitHub Pages for a newer app.js / styles.css / version.json.
+ * Uses local version.json as source of truth, semver comparison, atomic writes,
+ * optional SHA-256 verification, and safe DOM text updates (no innerHTML).
  */
 (function (root) {
-  var LOCAL_VERSION = '1.0.3';
+  var LOCAL_VERSION = '1.0.4';
   var REMOTE_BASE = 'https://crewcutindia.github.io/crewcut-plugin/client';
   var CHECK_TIMEOUT_MS = 2500;
+  var SEMVER_RE = /^\d+\.\d+\.\d+$/;
+  var statusListeners = [];
+  var statusState = {
+    state: 'idle',
+    version: LOCAL_VERSION,
+    loaderVersion: LOCAL_VERSION,
+    remoteVersion: '',
+    changelog: '',
+    message: 'Ready',
+  };
+
+  function getCepBridge() {
+    return root.CrewCutCep || null;
+  }
 
   function getNodeRequire() {
-    if (typeof window === 'undefined') return null;
-    if (window.cep_node && typeof window.cep_node.require === 'function') {
-      return window.cep_node.require;
-    }
-    if (typeof window.require === 'function') {
-      return window.require;
-    }
-    return null;
-  }
-
-  function getCepRuntime() {
-    return typeof window !== 'undefined' && window.__adobe_cep__ ? window.__adobe_cep__ : null;
-  }
-
-  function toFsPath(rawPath) {
-    if (typeof rawPath !== 'string') return '';
-    var trimmed = rawPath.trim();
-    if (!trimmed) return '';
-    if (/^file:\/\//i.test(trimmed)) {
-      var stripped = trimmed.replace(/^file:\/\//i, '').replace(/^\/([a-zA-Z]:)/, '$1');
-      try {
-        return decodeURI(stripped);
-      } catch (_) {
-        return stripped;
-      }
-    }
-    return trimmed;
+    var cep = getCepBridge();
+    return cep && typeof cep.getNodeRequire === 'function' ? cep.getNodeRequire() : null;
   }
 
   function getExtensionRoot() {
-    var cep = getCepRuntime();
-    if (!cep) return null;
+    var cep = getCepBridge();
+    var runtime = cep && typeof cep.getCepRuntime === 'function' ? cep.getCepRuntime() : null;
+    if (!runtime) return null;
     try {
-      return toFsPath(cep.getSystemPath('extension'));
+      var nodeReq = getNodeRequire();
+      var urlMod = null;
+      if (nodeReq) {
+        try { urlMod = nodeReq('url'); } catch (_) {}
+      }
+      return cep.toFsPath(runtime.getSystemPath('extension'), urlMod);
     } catch (_) {
       return null;
     }
+  }
+
+  function compareVersions(a, b) {
+    if (!SEMVER_RE.test(a) || !SEMVER_RE.test(b)) return 0;
+    var pa = a.split('.').map(Number);
+    var pb = b.split('.').map(Number);
+    for (var i = 0; i < 3; i++) {
+      if (pa[i] > pb[i]) return 1;
+      if (pa[i] < pb[i]) return -1;
+    }
+    return 0;
+  }
+
+  function readLocalMeta() {
+    var nodeReq = getNodeRequire();
+    var extRoot = getExtensionRoot();
+    if (!nodeReq || !extRoot) return null;
+    try {
+      var fs = nodeReq('fs');
+      var path = nodeReq('path');
+      var raw = fs.readFileSync(path.join(extRoot, 'client', 'version.json'), 'utf8');
+      var parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function initLocalStatus() {
+    var localMeta = readLocalMeta();
+    if (localMeta && typeof localMeta.version === 'string' && SEMVER_RE.test(localMeta.version)) {
+      statusState.version = localMeta.version;
+    }
+    if (localMeta && typeof localMeta.changelog === 'string') {
+      statusState.changelog = localMeta.changelog;
+    }
+  }
+
+  function setStatus(patch) {
+    statusState = Object.assign({}, statusState, patch || {});
+    statusListeners.slice().forEach(function (fn) {
+      try { fn(statusState); } catch (_) {}
+    });
   }
 
   function fetchWithTimeout(url, timeoutMs) {
@@ -53,7 +92,7 @@
     var timer = null;
     var options = {
       cache: 'no-store',
-      headers: { 'Accept': '*/*' },
+      headers: { Accept: '*/*' },
     };
     if (controller) {
       options.signal = controller.signal;
@@ -71,14 +110,48 @@
     });
   }
 
-  function showUpdateToast(newVersion) {
+  function verifySha256(content, expectedHex, nodeReq) {
+    if (!expectedHex) return true;
+    try {
+      var crypto = nodeReq('crypto');
+      var actual = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+      return actual.toLowerCase() === String(expectedHex).trim().toLowerCase();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function writeAtomic(fs, filePath, content) {
+    if (typeof fs.renameSync === 'function') {
+      var tmpPath = filePath + '.tmp';
+      try {
+        fs.writeFileSync(tmpPath, content, 'utf8');
+        fs.renameSync(tmpPath, filePath);
+      } catch (err) {
+        if (typeof fs.unlinkSync === 'function') {
+          try { fs.unlinkSync(tmpPath); } catch (_) {}
+        }
+        throw err;
+      }
+      return;
+    }
+    fs.writeFileSync(filePath, content, 'utf8');
+  }
+
+  function showUpdateToast(messageText, actionLabel, onAction) {
     var toast = document.createElement('div');
-    toast.className = 'update-toast shiny-text';
-    toast.style.cursor = 'pointer';
-    toast.innerHTML = '✨ CrewCut updated to v' + newVersion + ' · <span style="text-decoration:underline;">Click to reload</span>';
-    toast.addEventListener('click', function () {
-      window.location.reload();
-    });
+    toast.className = 'update-toast';
+    toast.setAttribute('role', 'status');
+    toast.textContent = messageText;
+    if (actionLabel && typeof onAction === 'function') {
+      toast.style.cursor = 'pointer';
+      toast.appendChild(document.createTextNode(' · '));
+      var link = document.createElement('span');
+      link.style.textDecoration = 'underline';
+      link.textContent = actionLabel;
+      toast.appendChild(link);
+      toast.addEventListener('click', onAction);
+    }
     document.body.appendChild(toast);
     setTimeout(function () {
       if (toast.parentNode) toast.parentNode.removeChild(toast);
@@ -86,46 +159,113 @@
   }
 
   async function checkAndApplyUpdates() {
+    initLocalStatus();
+    setStatus({ state: 'checking', message: 'Checking updates...' });
+
     try {
       var versionRes = await fetchWithTimeout(REMOTE_BASE + '/version.json?_t=' + Date.now(), CHECK_TIMEOUT_MS);
       var remoteMeta = await versionRes.json();
-      if (!remoteMeta || !remoteMeta.version) return;
+      if (!remoteMeta || typeof remoteMeta.version !== 'string' || !SEMVER_RE.test(remoteMeta.version)) {
+        setStatus({ state: 'current', message: 'Up to date' });
+        return;
+      }
+
+      var currentVersion = statusState.version;
+      var remoteChangelog = typeof remoteMeta.changelog === 'string' ? remoteMeta.changelog : statusState.changelog;
+      if (compareVersions(remoteMeta.version, currentVersion) <= 0) {
+        setStatus({
+          state: 'current',
+          remoteVersion: remoteMeta.version,
+          changelog: remoteChangelog,
+          message: 'Up to date',
+        });
+        return;
+      }
+
+      if (
+        typeof remoteMeta.minLoaderVersion === 'string' &&
+        SEMVER_RE.test(remoteMeta.minLoaderVersion) &&
+        compareVersions(remoteMeta.minLoaderVersion, LOCAL_VERSION) > 0
+      ) {
+        var reinstallMsg = 'v' + remoteMeta.version + ' needs reinstall';
+        setStatus({
+          state: 'reinstall',
+          remoteVersion: remoteMeta.version,
+          changelog: remoteChangelog,
+          message: reinstallMsg,
+        });
+        showUpdateToast('CrewCut v' + remoteMeta.version + ' requires reinstalling the latest package');
+        return;
+      }
 
       var nodeReq = getNodeRequire();
       var extRoot = getExtensionRoot();
-
-      if (remoteMeta.version !== LOCAL_VERSION && nodeReq && extRoot) {
-        var fs = nodeReq('fs');
-        var path = nodeReq('path');
-
-        // Fetch remote app.js and styles.css
-        var jsRes = await fetchWithTimeout(REMOTE_BASE + '/app.js?_t=' + Date.now(), 5000);
-        var newJs = await jsRes.text();
-
-        var cssRes = await fetchWithTimeout(REMOTE_BASE + '/styles.css?_t=' + Date.now(), 5000);
-        var newCss = await cssRes.text();
-
-        if (newJs && newJs.length > 500 && newCss && newCss.length > 500) {
-          // Write updated files to disk safely
-          var clientDir = path.join(extRoot, 'client');
-          fs.writeFileSync(path.join(clientDir, 'app.js'), newJs, 'utf8');
-          fs.writeFileSync(path.join(clientDir, 'styles.css'), newCss, 'utf8');
-          fs.writeFileSync(path.join(clientDir, 'version.json'), JSON.stringify(remoteMeta, null, 2), 'utf8');
-
-          showUpdateToast(remoteMeta.version);
-        }
+      if (!nodeReq || !extRoot) {
+        setStatus({
+          state: 'available',
+          remoteVersion: remoteMeta.version,
+          changelog: remoteChangelog,
+          message: 'v' + remoteMeta.version + ' available',
+        });
+        return;
       }
+
+      var fs = nodeReq('fs');
+      var path = nodeReq('path');
+      var jsRes = await fetchWithTimeout(REMOTE_BASE + '/app.js?_t=' + Date.now(), 5000);
+      var newJs = await jsRes.text();
+      var cssRes = await fetchWithTimeout(REMOTE_BASE + '/styles.css?_t=' + Date.now(), 5000);
+      var newCss = await cssRes.text();
+
+      var hashes = remoteMeta.sha256 && typeof remoteMeta.sha256 === 'object' ? remoteMeta.sha256 : {};
+      var validContent =
+        newJs && newJs.length > 500 &&
+        newCss && newCss.length > 500 &&
+        verifySha256(newJs, hashes['app.js'], nodeReq) &&
+        verifySha256(newCss, hashes['styles.css'], nodeReq);
+
+      if (!validContent) {
+        setStatus({ state: 'error', remoteVersion: remoteMeta.version, message: 'Update check failed' });
+        return;
+      }
+
+      var clientDir = path.join(extRoot, 'client');
+      writeAtomic(fs, path.join(clientDir, 'app.js'), newJs);
+      writeAtomic(fs, path.join(clientDir, 'styles.css'), newCss);
+      writeAtomic(fs, path.join(clientDir, 'version.json'), JSON.stringify(remoteMeta, null, 2));
+
+      setStatus({
+        state: 'updated',
+        version: remoteMeta.version,
+        remoteVersion: remoteMeta.version,
+        changelog: remoteChangelog,
+        message: 'Updated to v' + remoteMeta.version + ' · Reload',
+      });
+      showUpdateToast('CrewCut updated to v' + remoteMeta.version, 'Click to reload', function () {
+        window.location.reload();
+      });
     } catch (_) {
-      // Offline or network timeout — proceed silently with cached local files
+      setStatus({ state: 'offline', message: 'Offline · local v' + statusState.version });
     }
   }
 
+  initLocalStatus();
+
   root.CrewCutUpdater = {
     version: LOCAL_VERSION,
+    getStatus: function () { return Object.assign({}, statusState); },
+    onStatus: function (fn) {
+      if (typeof fn !== 'function') return function () {};
+      statusListeners.push(fn);
+      fn(Object.assign({}, statusState));
+      return function () {
+        var idx = statusListeners.indexOf(fn);
+        if (idx >= 0) statusListeners.splice(idx, 1);
+      };
+    },
     checkAndApplyUpdates: checkAndApplyUpdates,
   };
 
-  // Run update check in background without blocking panel launch
   if (typeof window !== 'undefined') {
     window.addEventListener('DOMContentLoaded', function () {
       setTimeout(checkAndApplyUpdates, 1500);

@@ -4,6 +4,8 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
+  var APP_VERSION = '1.0.4';
+
   // Existing OTA installations only receive app.js and styles.css, not lib updates.
   function migrateAppUrl(value) {
     if (typeof value !== 'string') return value;
@@ -98,6 +100,9 @@
     commentsList: document.getElementById('comments-list'),
 
     announcer: document.getElementById('sr-announcer'),
+    btnVersionInfo: document.getElementById('btn-version-info'),
+    runtimeStatus: document.getElementById('runtime-status'),
+    statusDetails: document.getElementById('status-details'),
   };
 
   var config = Cep.loadConfig();
@@ -119,6 +124,23 @@
   var activeTransfer = null;
   var currentActiveAudio = null;
   var currentActiveAudioBtn = null;
+  var activeStatusText = '';
+  var updaterStatus = {
+    state: 'idle',
+    version: APP_VERSION,
+    loaderVersion: APP_VERSION,
+    remoteVersion: '',
+    changelog: '',
+    message: 'Ready',
+  };
+
+  function displayUsername(user) {
+    var name = user && typeof user.name === 'string' ? user.name.trim() : '';
+    if (name) return name;
+    var email = user && typeof user.email === 'string' ? user.email.trim() : '';
+    if (email) return email.split('@')[0];
+    return 'Creator';
+  }
 
   function makeClient() {
     return Api.createApiClient({
@@ -135,7 +157,67 @@
     }, 50);
   }
 
+  function stopActiveAudio() {
+    if (!currentActiveAudio) return;
+    currentActiveAudio.pause();
+    currentActiveAudio.currentTime = 0;
+    if (currentActiveAudioBtn) {
+      currentActiveAudioBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+    }
+    currentActiveAudio = null;
+    currentActiveAudioBtn = null;
+  }
+
+  function renderVersionBar() {
+    if (!el.btnVersionInfo || !el.runtimeStatus) return;
+    var hostTag = currentHost && currentHost.inCep
+      ? (currentHost.host + (currentHost.appVersion ? ' ' + String(currentHost.appVersion).split('.').slice(0, 2).join('.') : ''))
+      : 'Preview';
+    el.btnVersionInfo.textContent = 'v' + (updaterStatus.version || APP_VERSION) + ' · ' + hostTag;
+
+    var text = activeStatusText || updaterStatus.message || 'Ready';
+    el.runtimeStatus.textContent = text;
+    var canReload = !activeStatusText && updaterStatus.state === 'updated';
+    el.runtimeStatus.classList.toggle('is-actionable', canReload);
+
+    if (el.statusDetails && !el.statusDetails.hidden) {
+      el.statusDetails.innerHTML = '';
+      var rows = [
+        ['Plugin', 'v' + (updaterStatus.version || APP_VERSION)],
+        ['Loader', 'v' + (updaterStatus.loaderVersion || APP_VERSION)],
+        ['Host', (currentHost && currentHost.hostLabel ? currentHost.hostLabel : 'Browser Preview') + (currentHost && currentHost.appVersion ? ' ' + currentHost.appVersion : '')],
+        ['Update', updaterStatus.message || 'Ready'],
+      ];
+      rows.forEach(function (pair) {
+        var row = document.createElement('div');
+        row.className = 'status-detail-row';
+        var k = document.createElement('span');
+        k.className = 'status-detail-key';
+        k.textContent = pair[0];
+        var v = document.createElement('span');
+        v.className = 'status-detail-val mono tabular-nums';
+        v.textContent = pair[1];
+        row.append(k, v);
+        el.statusDetails.appendChild(row);
+      });
+      if (updaterStatus.changelog) {
+        var note = document.createElement('div');
+        note.className = 'status-detail-note';
+        note.textContent = updaterStatus.changelog;
+        el.statusDetails.appendChild(note);
+      }
+    }
+  }
+
+  function setActivityStatus(text) {
+    activeStatusText = text ? String(text) : '';
+    renderVersionBar();
+  }
+
   function showView(name) {
+    if (name !== 'workspace') {
+      stopActiveAudio();
+    }
     el.viewAuth.hidden = name !== 'auth';
     el.viewRestricted.hidden = name !== 'restricted';
     el.viewWorkspace.hidden = name !== 'workspace';
@@ -285,11 +367,7 @@
   }
 
   function renderComments(comments) {
-    if (currentActiveAudio) {
-      currentActiveAudio.pause();
-      currentActiveAudio = null;
-      currentActiveAudioBtn = null;
-    }
+    stopActiveAudio();
 
     currentComments = Array.isArray(comments) ? comments : [];
     el.commentsCount.textContent = currentComments.length + (currentComments.length === 1 ? ' comment' : ' comments');
@@ -366,64 +444,60 @@
         timeLabel.className = 'mono tabular-nums voice-time';
         timeLabel.textContent = 'Voice note';
 
-        var audio = new Audio(voiceUrl);
+        var audio = null;
+        function ensureAudio() {
+          if (audio) return audio;
+          audio = new Audio(voiceUrl);
+          audio.addEventListener('loadedmetadata', function () {
+            if (audio.duration && !isNaN(audio.duration)) {
+              timeLabel.textContent = Format.formatTimecode(audio.duration);
+            }
+          });
+          audio.addEventListener('timeupdate', function () {
+            if (audio.duration && !isNaN(audio.duration)) {
+              var pct = (audio.currentTime / audio.duration) * 100;
+              fill.style.width = pct + '%';
+              timeLabel.textContent = Format.formatTimecode(audio.currentTime) + ' / ' + Format.formatTimecode(audio.duration);
+            }
+          });
+          audio.addEventListener('ended', function () {
+            playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+            fill.style.width = '0%';
+            if (audio.duration && !isNaN(audio.duration)) {
+              timeLabel.textContent = Format.formatTimecode(audio.duration);
+            }
+            if (currentActiveAudio === audio) {
+              currentActiveAudio = null;
+              currentActiveAudioBtn = null;
+            }
+          });
+          return audio;
+        }
 
         track.addEventListener('click', function (e) {
-          if (!audio.duration || isNaN(audio.duration)) return;
+          if (!audio || !audio.duration || isNaN(audio.duration)) return;
           var rect = track.getBoundingClientRect();
           var pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
           audio.currentTime = pct * audio.duration;
           fill.style.width = (pct * 100) + '%';
         });
 
-        audio.addEventListener('loadedmetadata', function () {
-          if (audio.duration && !isNaN(audio.duration)) {
-            timeLabel.textContent = Format.formatTimecode(audio.duration);
-          }
-        });
-
-        audio.addEventListener('timeupdate', function () {
-          if (audio.duration && !isNaN(audio.duration)) {
-            var pct = (audio.currentTime / audio.duration) * 100;
-            fill.style.width = pct + '%';
-            timeLabel.textContent = Format.formatTimecode(audio.currentTime) + ' / ' + Format.formatTimecode(audio.duration);
-          }
-        });
-
-        audio.addEventListener('ended', function () {
-          playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-          fill.style.width = '0%';
-          if (audio.duration && !isNaN(audio.duration)) {
-            timeLabel.textContent = Format.formatTimecode(audio.duration);
-          }
-          if (currentActiveAudio === audio) {
-            currentActiveAudio = null;
-            currentActiveAudioBtn = null;
-          }
-        });
-
         playBtn.addEventListener('click', function () {
-          if (currentActiveAudio && currentActiveAudio !== audio) {
-            currentActiveAudio.pause();
-            currentActiveAudio.currentTime = 0;
-            if (currentActiveAudioBtn) {
-              currentActiveAudioBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-            }
+          var player = ensureAudio();
+          if (currentActiveAudio && currentActiveAudio !== player) {
+            stopActiveAudio();
           }
 
-          if (audio.paused) {
-            audio.play().then(function () {
+          if (player.paused) {
+            player.play().then(function () {
               playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
-              currentActiveAudio = audio;
+              currentActiveAudio = player;
               currentActiveAudioBtn = playBtn;
             }).catch(function (e) {
               setFeedbackError('Audio playback failed: ' + (e && e.message));
             });
           } else {
-            audio.pause();
-            playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-            currentActiveAudio = null;
-            currentActiveAudioBtn = null;
+            stopActiveAudio();
           }
         });
 
@@ -567,9 +641,11 @@
   }
 
   async function refreshHostInfo() {
+    setActivityStatus('Detecting host...');
     var host = await Cep.getHostContext();
     currentHost = host;
     el.hostBadge.textContent = host.hostLabel || 'Browser Preview';
+    setActivityStatus('');
     hostItems = Array.isArray(host.items) ? host.items.slice() : [];
     if (host.activeItem && !hostItems.some(function (it) { return it.id === host.activeItem.id; })) {
       hostItems.unshift(host.activeItem);
@@ -642,6 +718,7 @@
     el.uploadProgressMeta.textContent = metaText || '';
     el.btnUploadPause.hidden = !canPause;
     el.btnUploadPause.textContent = paused ? 'Resume' : 'Pause';
+    setActivityStatus(percentOrNull !== null && percentOrNull !== undefined ? (stageText.replace(/\.\.\.$/, '') + ' ' + percentOrNull + '%') : stageText);
   }
 
   function hideProgressUI() {
@@ -650,6 +727,7 @@
     el.uploadProgressBar.removeAttribute('value');
     el.uploadStageLabel.classList.remove('shiny-text');
     el.btnUploadPause.hidden = true;
+    setActivityStatus('');
   }
 
   function waitMs(ms) {
@@ -833,8 +911,9 @@
       } catch (_) {}
     } catch (err) {
       hideProgressUI();
-      if (renderedTempPath) {
-        Cep.deleteFileSafe(renderedTempPath);
+      var tempToDelete = renderedTempPath || (activeTransfer && activeTransfer.tempPath);
+      if (tempToDelete) {
+        Cep.deleteFileSafe(tempToDelete);
       }
       if (!err || err.code !== 'CANCELLED') {
         setUploadError((err && err.message) || 'Upload failed.');
@@ -866,7 +945,9 @@
     var data = await client.getContext();
     config = Cep.saveConfig(candidateConfig);
 
-    el.userEmail.textContent = (data.user && data.user.email) || 'Creator';
+    var username = displayUsername(data.user);
+    el.userEmail.textContent = username;
+    el.userEmail.title = (data.user && data.user.email) || username;
     el.userKeyMask.textContent = Format.maskApiKey(config.apiKey);
     el.userPlanBadge.textContent = Format.formatPlanName(data.user && data.user.plan);
     renderStorage(data.user);
@@ -954,6 +1035,7 @@
 
       el.btnLinkAccount.disabled = true;
       el.btnLinkAccount.textContent = 'Linking...';
+      setActivityStatus('Linking account...');
 
       try {
         await connectAndLoadContext(nextConfig);
@@ -968,6 +1050,7 @@
       } finally {
         el.btnLinkAccount.disabled = false;
         el.btnLinkAccount.textContent = 'Link Account';
+        setActivityStatus('');
       }
     });
 
@@ -1121,6 +1204,7 @@
       setFeedbackError('');
       el.btnSyncMarkers.disabled = true;
       el.btnSyncMarkers.textContent = 'Syncing...';
+      setActivityStatus('Syncing markers...');
 
       try {
         var activeItem = getSelectedHostItem();
@@ -1142,9 +1226,27 @@
         renderComments(currentComments);
       } finally {
         el.btnSyncMarkers.textContent = 'Sync Markers';
+        setActivityStatus('');
         updateFeedbackControls();
       }
     });
+
+    if (el.btnVersionInfo && el.statusDetails) {
+      el.btnVersionInfo.addEventListener('click', function () {
+        var nextHidden = !el.statusDetails.hidden;
+        el.statusDetails.hidden = nextHidden;
+        el.btnVersionInfo.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+        renderVersionBar();
+      });
+    }
+
+    if (el.runtimeStatus) {
+      el.runtimeStatus.addEventListener('click', function () {
+        if (!activeStatusText && updaterStatus.state === 'updated' && root.location && typeof root.location.reload === 'function') {
+          root.location.reload();
+        }
+      });
+    }
   }
 
   function bindSpotlightEffect() {
@@ -1190,7 +1292,65 @@
     });
   }
 
+  // Keep existing OTA installs (which only pull app.js/styles.css) aligned with current HTML copy and footer.
+  function applyOtaUiPatches() {
+    var apiHint = document.getElementById('api-key-hint');
+    if (apiHint && /Plus or Studio/i.test(apiHint.textContent || '')) {
+      apiHint.textContent = 'Starts with ';
+      var code = document.createElement('code');
+      code.className = 'mono';
+      code.textContent = 'cc_live_';
+      apiHint.appendChild(code);
+      apiHint.appendChild(document.createTextNode(' · Starter, Plus, or Studio plan'));
+    }
+    var restrictedHeading = document.getElementById('restricted-heading');
+    if (restrictedHeading && /Plus or Studio/i.test(restrictedHeading.textContent || '')) {
+      restrictedHeading.textContent = 'Paid plan required';
+    }
+    var restrictedCopy = document.getElementById('restricted-copy');
+    if (restrictedCopy && /Plus \(75 GB\) and Studio/i.test(restrictedCopy.textContent || '')) {
+      restrictedCopy.textContent = 'The Adobe Premiere Pro and After Effects plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) plans.';
+    }
+    if (el.btnComparePlans && /Plus & Studio/i.test(el.btnComparePlans.textContent || '')) {
+      el.btnComparePlans.textContent = 'Compare plans';
+    }
+
+    if (!el.btnVersionInfo || !el.runtimeStatus || !el.statusDetails) {
+      var shell = document.querySelector && document.querySelector('.panel-shell');
+      if (shell) {
+        var details = document.createElement('div');
+        details.id = 'status-details';
+        details.className = 'status-details';
+        details.hidden = true;
+        var footer = document.createElement('footer');
+        footer.className = 'panel-footer';
+        var verBtn = document.createElement('button');
+        verBtn.type = 'button';
+        verBtn.id = 'btn-version-info';
+        verBtn.className = 'footer-version mono tabular-nums';
+        verBtn.setAttribute('aria-expanded', 'false');
+        verBtn.setAttribute('aria-controls', 'status-details');
+        verBtn.title = 'Show version and update details';
+        verBtn.textContent = 'v' + APP_VERSION;
+        var statusSpan = document.createElement('span');
+        statusSpan.id = 'runtime-status';
+        statusSpan.className = 'footer-status';
+        statusSpan.setAttribute('role', 'status');
+        statusSpan.setAttribute('aria-live', 'polite');
+        statusSpan.textContent = 'Ready';
+        footer.appendChild(verBtn);
+        footer.appendChild(statusSpan);
+        shell.appendChild(details);
+        shell.appendChild(footer);
+        el.statusDetails = details;
+        el.btnVersionInfo = verBtn;
+        el.runtimeStatus = statusSpan;
+      }
+    }
+  }
+
   async function init() {
+    applyOtaUiPatches();
     var env = Cep.getHostEnvironment();
     el.hostBadge.textContent = env.hostLabel;
     el.apiBaseInput.value = config.apiBaseUrl;
@@ -1200,6 +1360,15 @@
     bindEvents();
     bindSpotlightEffect();
     initClickSparks();
+
+    if (root.CrewCutUpdater && typeof root.CrewCutUpdater.onStatus === 'function') {
+      root.CrewCutUpdater.onStatus(function (next) {
+        updaterStatus = next;
+        renderVersionBar();
+      });
+    } else {
+      renderVersionBar();
+    }
 
     if (!config.apiKey) {
       showView('auth');

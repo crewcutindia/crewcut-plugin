@@ -251,8 +251,8 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
       if (typeof RQItemStatus !== "undefined") {
         isQueued = statusVal === RQItemStatus.QUEUED;
       } else {
-        /* Older AE: status is a Number — 0=queued, 1=rendering, 2=done, 3=err */
-        isQueued = (typeof statusVal === "number" && (statusVal === 0 || statusVal === 1));
+        /* Fallback enum value if RQItemStatus is unavailable: QUEUED = 3015. */
+        isQueued = (typeof statusVal === "number" && statusVal === 3015);
       }
     } catch (eSt) {}
     if (existingItem && isQueued) {
@@ -345,29 +345,6 @@ function __ccAeftSeek(seconds, targetId) {
   return { seekSeconds: Math.round(clampedS * 1000) / 1000 };
 }
 
-function __ccAeftExtractIds(text, map) {
-  var str = String(text || "");
-  var idx = 0;
-  var start;
-  var end;
-  var id;
-  while (idx < str.length) {
-    start = str.indexOf("[cc:", idx);
-    if (start === -1) {
-      break;
-    }
-    end = str.indexOf("]", start + 4);
-    if (end === -1) {
-      break;
-    }
-    id = str.substring(start + 4, end);
-    if (id) {
-      map[id] = true;
-    }
-    idx = end + 1;
-  }
-}
-
 function __ccAeftHasCompMarkerProperty(comp) {
   /* comp.markerProperty exists since AE CC 2017 (v14.0).
      Older versions (CS6–CC2015.3) have no composition-level markerProperty. */
@@ -408,7 +385,7 @@ function __ccAeftExtractIdsFromLayer(layer, map) {
       try {
         keyVal = mp.keyValue(k);
         if (keyVal && keyVal.comment) {
-          __ccAeftExtractIds(keyVal.comment, map);
+          __ccExtractCommentIds(keyVal.comment, map);
         }
       } catch (eK) {}
     }
@@ -443,7 +420,7 @@ function __ccAeftSyncMarkers(comments, targetId) {
       try {
         keyVal = mp.keyValue(k);
         if (keyVal && keyVal.comment) {
-          __ccAeftExtractIds(keyVal.comment, existing);
+          __ccExtractCommentIds(keyVal.comment, existing);
         }
       } catch (eK) {}
     }

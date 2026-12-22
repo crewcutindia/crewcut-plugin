@@ -59,7 +59,7 @@
             <div class="field">
               <label for="api-key-input" class="field-label">CrewCut API key</label>
               <span id="api-key-hint" class="field-hint">
-                Starts with <code class="mono">cc_live_</code> · Plus or Studio plan
+                Starts with <code class="mono">cc_live_</code> · Starter, Plus, or Studio plan
               </span>
               <div class="input-with-action">
                 <input
@@ -137,11 +137,11 @@
         <section id="view-restricted" class="surface-card" aria-labelledby="restricted-heading" hidden>
           <div class="card-head">
             <div class="row-between">
-              <h1 id="restricted-heading" class="view-title">Plus or Studio required</h1>
+              <h1 id="restricted-heading" class="view-title">Paid plan required</h1>
               <span id="restricted-plan-badge" class="status-pill">Free</span>
             </div>
             <p id="restricted-copy" class="muted-copy">
-              The Adobe Premiere Pro and After Effects plugin is included on Plus (75 GB) and Studio (150 GB) plans.
+              The Adobe Premiere Pro and After Effects plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) plans.
             </p>
           </div>
 
@@ -153,7 +153,7 @@
 
           <div class="action-row">
             <button type="button" id="btn-compare-plans" class="btn btn-primary btn-full">
-              Compare Plus &amp; Studio
+              Compare plans
             </button>
             <button type="button" id="btn-switch-key" class="btn btn-secondary btn-full">
               Switch API Key
@@ -166,7 +166,7 @@
           <div class="surface-card compact-card summary-card">
             <div class="row-between summary-identity">
               <div class="identity-meta">
-                <span id="user-email" class="user-email">editor@crewcut.in</span>
+                <span id="user-email" class="user-email">Creator</span>
                 <span id="user-key-mask" class="muted-mono"></span>
               </div>
               <span id="user-plan-badge" class="status-pill">Plus</span>
@@ -362,6 +362,21 @@
           </div>
         </section>
       </main>
+
+      <div id="status-details" class="status-details" hidden></div>
+      <footer class="panel-footer">
+        <button
+          type="button"
+          id="btn-version-info"
+          class="footer-version mono tabular-nums"
+          aria-expanded="false"
+          aria-controls="status-details"
+          title="Show version and update details"
+        >
+          v1.0.4
+        </button>
+        <span id="runtime-status" class="footer-status" role="status" aria-live="polite">Ready</span>
+      </footer>
     </div>
 
     <div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>

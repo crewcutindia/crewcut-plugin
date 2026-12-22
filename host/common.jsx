@@ -1,7 +1,26 @@
 /* Pure ES3 ExtendScript helpers for CrewCut CEP Host */
 
-function __ccTrim(str) {
-  return String(str).replace(/^\s+|\s+$/g, "");
+function __ccExtractCommentIds(text, map) {
+  var str = String(text || "");
+  var idx = 0;
+  var start;
+  var end;
+  var id;
+  while (idx < str.length) {
+    start = str.indexOf("[cc:", idx);
+    if (start === -1) {
+      break;
+    }
+    end = str.indexOf("]", start + 4);
+    if (end === -1) {
+      break;
+    }
+    id = str.substring(start + 4, end);
+    if (id) {
+      map[id] = true;
+    }
+    idx = end + 1;
+  }
 }
 
 function __ccEscapeString(str) {

@@ -1,4 +1,4 @@
-$repoRoot = "C:\Users\jigne\Projects\Crewcut-plugin"
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $distDir = Join-Path $repoRoot "dist"
 $zipPath = Join-Path $distDir "crewcut-plugin-installer.zip"
 $stagingDir = Join-Path $distDir "zip_staging"

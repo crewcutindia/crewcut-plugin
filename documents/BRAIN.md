@@ -53,10 +53,10 @@
   - Created `documents/{PRD,TRD,DESIGN,ECOSYSTEM_CONTEXT,BRAIN}.md`.
 - **Pre-Flight — Live Backend & Local Host Audit *(Done; 1 manual Bunny check left)***:
   - Live Supabase `sobbjbnalljbqifzcqcf`: `nle-plugin` v5 (with `mark-uploaded`) and `upload-sign` v20 deployed & smoke-tested on binary GiB (`1024^3`).
-  - Pending manual check: confirm Bunny Stream dashboard `WebhookUrl` on libraries `799214` & `799215` points to `bunny-webhook` (plus delete the synthetic smoke-test user `50133f10-b1bd-4d64-b90b-2ae11b516581` in Supabase SQL Editor).
+  - Pending manual check: confirm Bunny Stream dashboard `WebhookUrl` on libraries `799213`, `799214` & `799215` points to `bunny-webhook` (plus delete the synthetic smoke-test user `50133f10-b1bd-4d64-b90b-2ae11b516581` in Supabase SQL Editor).
   - Local Windows check: `Node v24.18.1` / `npm 12.0.2` present; `HKCU:\Software\Adobe\CSXS.12` present; Premiere Pro & After Effects not yet installed on this machine.
 - **Milestone 1 — CEP Shell & Auth *(Done; ready for Milestone 2)***:
-  - Built `CSXS/manifest.xml` (`PPRO` + `AEFT`, `CSXS 11.0`, `--enable-nodejs`), `.debug`, `scripts/install-dev.ps1`, ES3 ExtendScript host probe (`host/{common,ppro,aeft,index}.jsx`), zero-build `file://`-safe panel UI (`client/{index.html,styles.css,app.js}` + `client/lib/{format,api,cepBridge}.js`), `cc_live_...` key linking, Plus/Studio gate view, GiB storage meter, and recent cuts link copy/open.
+  - Built `CSXS/manifest.xml` (`PPRO` + `AEFT`, `CSXS 11.0`, `--enable-nodejs`), `.debug`, `scripts/install-dev.ps1`, ES3 ExtendScript host probe (`host/{common,ppro,aeft,index}.jsx`), zero-build `file://`-safe panel UI (`client/{index.html,styles.css,app.js}` + `client/lib/{format,api,cepBridge}.js`), `cc_live_...` key linking, paid-plan (Starter/Plus/Studio) gate view, GiB storage meter, and recent cuts link copy/open.
   - Verified with `npm test` (`4 passed, 0 failed`) and `impeccable detect`.
 - **Milestone 2 — Export & Resumable TUS Upload *(Done)***:
   - Implemented `ppro.jsx` sequence info + AME H.264 `.epr` discovery & export polling, and `aeft.jsx` comp info + AE Render Queue H.264 `.mp4` (with ProRes/Lossless fallback) export while preserving pre-existing RQ items.

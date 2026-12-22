@@ -88,9 +88,9 @@ Adobe CEP panels are typically docked in sidebars **`280px–400px` wide**. Web-
 - Monospace password/text input + **Link Account** (`#F4F4F5` fill, `#111113` text).
 - Inline error banner on `401`, or upgrade CTA card on `403 nlePluginRestricted`.
 
-### State 2: Plan-Restricted View (`Free` / `Starter` Key)
+### State 2: Plan-Restricted View (`Free` Key)
 - Header still shows connected email + `Unlink`.
-- Calm monochrome lock card: `"Adobe NLE Plugin requires Plus or Studio"` with concise bullet summary (75 GB / 150 GB, direct render & upload, timeline marker sync) and **View Plus & Studio Plans** button opening `{appOrigin}/billing/pricing`.
+- Calm monochrome lock card: `"Paid plan required"` with concise bullet summary (Starter 25 GB, Plus 75 GB, Studio 150 GB, direct render & upload, timeline marker sync) and **Compare plans** button opening `{appOrigin}/billing/pricing`.
 
 ### State 3: Linked Main Workspace
 - **Top Bar (Compact `44px`)**:

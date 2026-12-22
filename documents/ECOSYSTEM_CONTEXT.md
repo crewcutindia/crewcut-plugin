@@ -22,7 +22,7 @@
 - **Supabase Project**: `mumbai-1` (`ap-south-1`), URL `https://sobbjbnalljbqifzcqcf.supabase.co`.
 - **Auth & API Keys**:
   - Web users authenticate via Google OAuth or Email Magic Link (Supabase Auth).
-  - NLE Plugin authenticates via user-generated `cc_live_...` keys stored as SHA-256 hashes in `public.api_keys` (RLS allows `INSERT` only for `plus` and `studio` profiles).
+  - NLE Plugin authenticates via user-generated `cc_live_...` keys stored as SHA-256 hashes in `public.api_keys` (RLS allows `INSERT` for `starter`, `plus`, and `studio` profiles per migration `20261114003000`).
 - **Bunny Stream Multi-Tier Video Libraries** (`Crewcut/supabase/functions/_shared/bunny.ts`):
   - `free`: Library `799212` (`ccpzfree1.crewcut.in`)
   - `starter`: Library `799213` (`ccpzstarter1.crewcut.in`)
@@ -40,18 +40,19 @@
 
 The main app already includes initial NLE plugin support across:
 1. [`supabase/migrations/20261104193000_api_keys_and_plugin_auth.sql`](file:///C:/Users/jigne/Projects/Crewcut/supabase/migrations/20261104193000_api_keys_and_plugin_auth.sql) — `public.api_keys` table and RLS.
-2. [`supabase/migrations/20261111000000_redesigned_pricing_quotas_and_nle_gating.sql`](file:///C:/Users/jigne/Projects/Crewcut/supabase/migrations/20261111000000_redesigned_pricing_quotas_and_nle_gating.sql) — Updated plan quotas (5 / 25 / 75 / 150 GB) + Plus/Studio gating on `api_keys` INSERT.
-3. [`supabase/functions/nle-plugin/index.ts`](file:///C:/Users/jigne/Projects/Crewcut/supabase/functions/nle-plugin/index.ts) — `get-context`, `get-or-create-review-link`, `get-comments` / `sync-markers`.
-4. [`supabase/functions/upload-sign/index.ts`](file:///C:/Users/jigne/Projects/Crewcut/supabase/functions/upload-sign/index.ts) — Accepts `x-crewcut-api-key` / `Bearer cc_live_...`, enforces Plus/Studio gate & owner quota, creates Bunny video + `videos` row + pre-created 9-char `review_links` token.
-5. [`src/lib/api/apiKeys.ts`](file:///C:/Users/jigne/Projects/Crewcut/src/lib/api/apiKeys.ts), [`src/components/account/CreateApiKeyModal.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/account/CreateApiKeyModal.tsx), [`src/components/account/AccountView.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/account/AccountView.tsx), [`src/lib/plans.ts`](file:///C:/Users/jigne/Projects/Crewcut/src/lib/plans.ts), [`src/components/pricing/PricingView.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/pricing/PricingView.tsx), [`src/components/billing/BillingView.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/billing/BillingView.tsx), [`src/components/pricing/UpgradeModal.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/pricing/UpgradeModal.tsx).
+2. [`supabase/migrations/20261111000000_redesigned_pricing_quotas_and_nle_gating.sql`](file:///C:/Users/jigne/Projects/Crewcut/supabase/migrations/20261111000000_redesigned_pricing_quotas_and_nle_gating.sql) — Updated plan quotas (5 / 25 / 75 / 150 GB) + initial NLE gating on `api_keys` INSERT (superseded for Starter by `20261114003000`).
+3. [`supabase/migrations/20261114003000_allow_starter_plan_plugin_api_keys.sql`](file:///C:/Users/jigne/Projects/Crewcut/supabase/migrations/20261114003000_allow_starter_plan_plugin_api_keys.sql) — Allows `starter`, `plus`, and `studio` profiles to create API keys for the Adobe plugins.
+4. [`supabase/functions/nle-plugin/index.ts`](file:///C:/Users/jigne/Projects/Crewcut/supabase/functions/nle-plugin/index.ts) — `get-context`, `get-or-create-review-link`, `mark-uploaded`, `get-comments` / `sync-markers` (allows `starter`, `plus`, `studio`).
+5. [`supabase/functions/upload-sign/index.ts`](file:///C:/Users/jigne/Projects/Crewcut/supabase/functions/upload-sign/index.ts) — Accepts `x-crewcut-api-key` / `Bearer cc_live_...`, enforces paid-plan (`starter` / `plus` / `studio`) gate & owner quota, creates Bunny video + `videos` row + pre-created 9-char `review_links` token.
+6. [`src/lib/api/apiKeys.ts`](file:///C:/Users/jigne/Projects/Crewcut/src/lib/api/apiKeys.ts), [`src/components/account/CreateApiKeyModal.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/account/CreateApiKeyModal.tsx), [`src/components/account/AccountView.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/account/AccountView.tsx), [`src/lib/plans.ts`](file:///C:/Users/jigne/Projects/Crewcut/src/lib/plans.ts), [`src/components/pricing/PricingView.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/pricing/PricingView.tsx), [`src/components/billing/BillingView.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/billing/BillingView.tsx), [`src/components/pricing/UpgradeModal.tsx`](file:///C:/Users/jigne/Projects/Crewcut/src/components/pricing/UpgradeModal.tsx).
 
 ---
 
 ## 4. Known Cross-Repo Drift (Do Not Copy Stale Values)
 
 1. **Storage Quotas & Pricing Copy**:
-   - **Authoritative current code**: `Crewcut/supabase/migrations/20261111000000_redesigned_pricing_quotas_and_nle_gating.sql` and `Crewcut/src/lib/plans.ts` -> **Free 5 GB (10 GB delivery), Starter 25 GB (50 GB), Plus 75 GB (150 GB), Studio 150 GB (300 GB)**, with yearly plans (`₹1,999`, `₹4,999`, `₹9,999`).
-   - **Stale docs** in `Crewcut/docs/PRD.md`, `Crewcut/docs/Brain.md`, `Crewcut-docs`, and `crewcut-admin/docs/PRD.md` still quote the earlier `2 / 10 / 30 / 60 GB` numbers. Always follow `plans.ts` & migration `20261111000000`.
+   - **Authoritative current code**: `Crewcut/supabase/migrations/20261111000000_redesigned_pricing_quotas_and_nle_gating.sql`, `20261114003000_allow_starter_plan_plugin_api_keys.sql`, and `Crewcut/src/lib/plans.ts` -> **Free 5 GB (10 GB delivery), Starter 25 GB (50 GB), Plus 75 GB (150 GB), Studio 150 GB (300 GB)**, with yearly plans (`₹1,999`, `₹4,999`, `₹9,999`), and Adobe plugin access included on Starter, Plus, and Studio.
+   - **Stale docs** in `Crewcut/docs/PRD.md`, `Crewcut/docs/Brain.md`, `Crewcut-docs`, and `crewcut-admin/docs/PRD.md` should be checked against the current `5 / 25 / 75 / 150 GB` numbers. Always follow `plans.ts` & migrations `20261111000000` / `20261114003000`.
 2. **Domain Migration (`beta.crewcut.in` -> `app.crewcut.in`)**:
    - `Crewcut` Edge Functions currently default `APP_ORIGIN` to `https://beta.crewcut.in`, whereas `Crewcut-docs` already refers to `app.crewcut.in`. Keep plugin URLs configurable and honor `reviewUrl` returned from the API.
 3. **Closed-Beta Copy in `crewcut-legal` vs Public App**:

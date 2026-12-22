@@ -19,18 +19,18 @@ Give video editors and motion designers working inside Adobe Premiere Pro and Af
 - Commercial video editors, agency editors, and motion designers in India using Premiere Pro (`PPRO`) and After Effects (`AEFT`) to deliver cuts for client review.
 - Consistent with `Crewcut` PRD v3: **one account type** (no team roles, seats, or client accounts).
 
-### 2.2 Plan Access Gate (Verified in `Crewcut` Migration `20261111000000` & `src/lib/plans.ts`)
-Access to API key generation (`public.api_keys`) and the `nle-plugin` / `upload-sign` API-key endpoints is gated to **Plus** and **Studio**:
+### 2.2 Plan Access Gate (Verified in `Crewcut` Migration `20261114003000` & `src/lib/plans.ts`)
+Access to API key generation (`public.api_keys`) and the `nle-plugin` / `upload-sign` API-key endpoints is included on **Starter**, **Plus**, and **Studio**:
 
 | Plan | Monthly (INR) | Yearly (INR) | Active Cloud Storage | Silent Delivery Cap (Backend Only) | Max Playback | NLE Plugin Access |
 |---|---:|---:|---:|---:|---|---|
 | **Free** | ₹0 | ₹0 | 5 GB | 10 GB | 1080p Full HD | Blocked (`403`) |
-| **Starter** | ₹199 | ₹1,999 | 25 GB | 50 GB | 1080p Full HD | Blocked (`403`) |
+| **Starter** | ₹199 | ₹1,999 | 25 GB | 50 GB | 1080p Full HD | **Included** |
 | **Plus** | ₹499 | ₹4,999 | 75 GB | 150 GB | 2K / 4K | **Included** |
 | **Studio** | ₹999 | ₹9,999 | 150 GB | 300 GB | 4K Ultra HD | **Included** |
 
 - **Never display** the silent delivery cap (`10 / 50 / 150 / 300 GB`), Bunny Stream internals, or TUS jargon inside the plugin UI.
-- If a linked user downgrades to Free or Starter (HTTP `403`, `nlePluginRestricted: true`), the plugin displays a clear monochrome lock card explaining Plus/Studio requirement with an external link to `/billing/pricing`.
+- If a linked user downgrades to Free (HTTP `403`, `nlePluginRestricted: true`), the plugin displays a clear monochrome lock card explaining that a paid plan (Starter, Plus, or Studio) is required with an external link to `/billing/pricing`.
 
 ---
 
@@ -41,7 +41,7 @@ Access to API key generation (`public.api_keys`) and the `nle-plugin` / `upload-
 2. Inside Premiere Pro or After Effects, editor opens `Window > Extensions > CrewCut`.
 3. Editor pastes their `cc_live_...` key and clicks **Link Account**.
 4. Plugin calls `nle-plugin` (`action: "get-context"`), stores the key securely on the local machine, and displays:
-   - Account email, active plan badge (`Plus` / `Studio`), and storage bar (`used / total`).
+   - Account email, active plan badge (`Starter` / `Plus` / `Studio`), and storage bar (`used / total`).
    - Available single-level folders and recent cuts.
 5. Editor can **Unlink / Switch Key** anytime from the panel header/settings.
 
@@ -92,7 +92,7 @@ Per `Crewcut` PRD v3 + Ponytail discipline, the following are **excluded from v1
 | Condition | Expected Panel Behavior |
 |---|---|
 | Invalid or revoked `cc_live_...` key (`401`) | Inline error below key input; allow re-entry without losing local state. |
-| Free / Starter account key (`403 nlePluginRestricted`) | Show monochrome upgrade notice naming Plus / Studio plans + link to `/billing/pricing`. |
+| Free account key (`403 nlePluginRestricted`) | Show monochrome upgrade notice naming Starter / Plus / Studio plans + link to `/billing/pricing`. |
 | Storage quota exceeded (`403 quotaExceeded` or pre-flight fail) | Block upload before transfer, show used vs quota and link to `/billing/addon` or `/billing/pricing`. |
 | No open project / no active sequence or comp | Disable "Render & Upload" / "Sync Markers" with plain guidance; keep "Upload Local File" and comment browsing usable. |
 | Network drop mid-upload | Pause/retry automatically via `tus-js-client` exponential backoff; preserve manual Retry/Cancel. |
@@ -103,7 +103,7 @@ Per `Crewcut` PRD v3 + Ponytail discipline, the following are **excluded from v1
 ## 6. Launch Criteria
 
 - Installs cleanly via signed ZXP / CEP extension folder and appears under `Window > Extensions > CrewCut` in both **Adobe Premiere Pro** and **Adobe After Effects**.
-- API key linking (`cc_live_...`) enforces Plus/Studio access and survives panel close/reopen.
+- API key linking (`cc_live_...`) enforces paid-plan (Starter/Plus/Studio) access and survives panel close/reopen.
 - One-click sequence render (PPRO) and comp render (AEFT) produce H.264 `.mp4`, upload resumably via TUS, clean up temp renders, and yield a working review URL.
 - Local `.mp4` / `.mov` upload fallback works when no render is needed.
 - Clicking a comment seeks the active Premiere sequence or AE composition playhead accurately (accounting for sequence start offset / frame rate).

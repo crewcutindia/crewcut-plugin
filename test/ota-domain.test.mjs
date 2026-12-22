@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 
@@ -9,14 +11,97 @@ const app = fs.readFileSync(new URL('../client/app.js', import.meta.url), 'utf8'
 const betaLink = 'https://beta.crewcut.in/review/abc123xyz?download=1#notes';
 const appLink = betaLink.replace('beta.', 'app.');
 
-test('OTA app migrates settings, existing links and uploaded links with legacy libraries', async () => {
+function sha256(content) {
+  return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+function createUpdaterSandbox({ remoteMeta, localVersion = '1.0.3', appText, cssText }) {
+  const files = new Map([
+    ['/extension/client/version.json', JSON.stringify({ version: localVersion, changelog: 'Initial' })],
+  ]);
+  const toasts = [];
+  let reloadHandler = null;
+  const nodeReq = (name) => {
+    if (name === 'crypto') return crypto;
+    if (name === 'path') return path.posix;
+    if (name === 'fs') {
+      return {
+        readFileSync: (p) => {
+          if (!files.has(p)) throw new Error('ENOENT');
+          return files.get(p);
+        },
+        writeFileSync: (p, contents) => files.set(p, contents),
+        renameSync: (from, to) => {
+          files.set(to, files.get(from));
+          files.delete(from);
+        },
+        unlinkSync: (p) => files.delete(p),
+      };
+    }
+    throw new Error('Unexpected module: ' + name);
+  };
+  const makeNode = (tag) => ({
+    tag,
+    style: {},
+    textContent: '',
+    children: [],
+    setAttribute() {},
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    addEventListener(evt, handler) {
+      if (evt === 'click') reloadHandler = handler;
+    },
+  });
+  const context = {
+    setTimeout: () => 0,
+    clearTimeout() {},
+    fetch: async (url) => ({
+      ok: true,
+      json: async () => remoteMeta,
+      text: async () => (url.includes('/app.js') ? appText : cssText),
+    }),
+    document: {
+      createElement: makeNode,
+      createTextNode: (t) => ({ textContent: t }),
+      body: { appendChild: (el) => toasts.push(el) },
+    },
+    window: {
+      addEventListener() {},
+      location: { reload() {} },
+    },
+    CrewCutCep: {
+      getCepRuntime: () => ({ getSystemPath: () => '/extension' }),
+      getNodeRequire: () => nodeReq,
+      toFsPath: (p) => p,
+    },
+  };
+  const loader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8');
+  vm.runInNewContext(loader, context);
+  return {
+    files,
+    toasts,
+    getReload: () => reloadHandler,
+    updater: context.CrewCutUpdater,
+  };
+}
+
+test('OTA app migrates settings, existing links, username display, UI patches, and render cleanup', async () => {
   const elements = new Map();
-  const makeElement = () => ({
-    value: '', textContent: '', checked: false, options: [],
+  const deleted = [];
+  const makeElement = (overrides = {}) => Object.assign({
+    value: '', textContent: '', checked: false, hidden: true, options: [],
     classList: { add() {}, remove() {}, toggle() {} },
     removeAttribute() {}, setAttribute() {}, addEventListener() {},
+    append(...children) { this.options.push(...children); },
     appendChild(child) { this.options.push(child); },
-  });
+  }, overrides);
+  elements.set('api-key-hint', makeElement({ textContent: 'Starts with cc_live_ · Plus or Studio plan' }));
+  elements.set('restricted-heading', makeElement({ textContent: 'Plus or Studio required' }));
+  elements.set('restricted-copy', makeElement({ textContent: 'Included on Plus (75 GB) and Studio (150 GB) plans.' }));
+  elements.set('btn-compare-plans', makeElement({ textContent: 'Compare Plus & Studio' }));
+
   const context = {
     URL, Set, setTimeout: () => 0, clearTimeout() {},
     document: {
@@ -24,7 +109,8 @@ test('OTA app migrates settings, existing links and uploaded links with legacy l
         if (!elements.has(id)) elements.set(id, makeElement());
         return elements.get(id);
       },
-      createElement: makeElement,
+      createElement: () => makeElement(),
+      createTextNode: (t) => ({ textContent: t }),
     },
     CrewCutFormat: require('../client/lib/format.js'),
     // Old installed libraries return beta URLs and have no migration helper.
@@ -40,21 +126,39 @@ test('OTA app migrates settings, existing links and uploaded links with legacy l
       getTempRenderPath: () => '/tmp/cut.mp4',
       startHostRender: async () => ({ ok: true, data: { status: 'complete' } }),
       statFile: () => ({ name: 'cut.mp4', sizeBytes: 100 }),
-      deleteFileSafe() {},
+      deleteFileSafe: (p) => deleted.push(p),
     },
     CrewCutUploader: {
       startSignedTusUpload: () => ({ promise: Promise.resolve({ reviewUrl: betaLink, videoId: 'v1', title: 'Cut' }) }),
     },
   };
   vm.createContext(context);
-  // Expose actual flow functions in the test sandbox instead of starting the UI.
   vm.runInContext(app.replace('  init();', `
-    root.testFlows = { config: config, resolve: resolveReviewUrlForCut, upload: startUploadFlow,
-      result: function () { return lastUploadResult; } };
+    root.testFlows = {
+      config: config,
+      resolve: resolveReviewUrlForCut,
+      upload: startUploadFlow,
+      username: displayUsername,
+      patchUi: applyOtaUiPatches,
+      result: function () { return lastUploadResult; }
+    };
     currentHost = { inCep: true, hasProject: true, host: 'AEFT' };
     hostItems = [{ id: 'comp1', name: 'Cut', durationSeconds: 10 }];
     selectedHostItemId = 'comp1';
   `), context);
+
+  // Username formatting avoids exposing full email in header
+  assert.equal(context.testFlows.username({ name: 'ishantyu123456', email: 'ishantyu123456@gmail.com' }), 'ishantyu123456');
+  assert.equal(context.testFlows.username({ email: 'editor@crewcut.in' }), 'editor');
+  assert.equal(context.testFlows.username({}), 'Creator');
+
+  // Legacy HTML copy patched in place by OTA app.js
+  context.testFlows.patchUi();
+  assert.match(elements.get('api-key-hint').textContent || '', /Starts with/);
+  assert.equal(elements.get('restricted-heading').textContent, 'Paid plan required');
+  assert.match(elements.get('restricted-copy').textContent, /Starter \(25 GB\), Plus \(75 GB\), and Studio \(150 GB\)/);
+  assert.equal(elements.get('btn-compare-plans').textContent, 'Compare plans');
+
   assert.equal(context.testFlows.config.appOrigin, 'https://app.crewcut.in');
   assert.equal(await context.testFlows.resolve({ reviewUrl: betaLink }), appLink);
   assert.equal(await context.testFlows.resolve({ id: 'v1' }), appLink);
@@ -63,34 +167,49 @@ test('OTA app migrates settings, existing links and uploaded links with legacy l
   assert.equal(elements.get('upload-error').textContent, '');
   assert.equal(elements.get('result-review-url').textContent, appLink);
   assert.equal(context.testFlows.result().reviewUrl, appLink);
+
+  // Failed render must still clean up activeTransfer.tempPath
+  context.CrewCutCep.startHostRender = async () => ({ ok: false, error: 'AME crashed' });
+  await context.testFlows.upload();
+  assert.deepEqual(deleted, ['/tmp/cut.mp4']);
 });
 
-test('1.0.2 updater downloads the released app and prompts reload', async () => {
-  const writes = new Map();
-  const metadata = fs.readFileSync(new URL('../client/version.json', import.meta.url), 'utf8');
+test('OTA updater applies newer valid update atomically, avoids loops, checks sha256 and reinstall gate', async () => {
+  const metadata = JSON.parse(fs.readFileSync(new URL('../client/version.json', import.meta.url), 'utf8'));
   const css = fs.readFileSync(new URL('../client/styles.css', import.meta.url), 'utf8');
-  let reload;
-  const context = {
-    setTimeout: () => 0, clearTimeout() {},
-    fetch: async (url) => ({
-      ok: true,
-      json: async () => JSON.parse(metadata),
-      text: async () => url.includes('/app.js') ? app : css,
-    }),
-    document: {
-      createElement: () => ({ style: {}, addEventListener: (_, handler) => { reload = handler; } }),
-      body: { appendChild() {} },
-    },
-    window: {
-      addEventListener() {}, location: { reload() {} },
-      __adobe_cep__: { getSystemPath: () => '/extension' },
-      require: (name) => name === 'fs' ? { writeFileSync: (path, contents) => writes.set(path, contents) } : require('node:path').posix,
-    },
-  };
-  const loader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8');
-  vm.runInNewContext(loader.replace("var LOCAL_VERSION = '1.0.3'", "var LOCAL_VERSION = '1.0.2'"), context);
-  await context.CrewCutUpdater.checkAndApplyUpdates();
-  assert.equal(writes.get('/extension/client/app.js'), app);
-  assert.equal(JSON.parse(writes.get('/extension/client/version.json')).version, '1.0.3');
-  assert.equal(typeof reload, 'function');
+  assert.equal(metadata.sha256['app.js'], sha256(app));
+  assert.equal(metadata.sha256['styles.css'], sha256(css));
+
+  // 1. Upgrades 1.0.3 -> 1.0.4 atomically with safe textContent toast
+  const s1 = createUpdaterSandbox({ remoteMeta: metadata, localVersion: '1.0.3', appText: app, cssText: css });
+  await s1.updater.checkAndApplyUpdates();
+  assert.equal(s1.files.get('/extension/client/app.js'), app);
+  assert.equal(JSON.parse(s1.files.get('/extension/client/version.json')).version, metadata.version);
+  assert.equal(s1.updater.getStatus().state, 'updated');
+  assert.equal(typeof s1.getReload(), 'function');
+  assert.equal(s1.toasts[0].innerHTML, undefined);
+  assert.match(s1.toasts[0].textContent, new RegExp(metadata.version.replace(/\./g, '\\.')));
+
+  // 2. Subsequent check sees local version.json 1.0.4 and does NOT re-download or spam toast
+  await s1.updater.checkAndApplyUpdates();
+  assert.equal(s1.updater.getStatus().state, 'current');
+  assert.equal(s1.toasts.length, 1);
+
+  // 3. Rejects mismatched SHA-256 without overwriting local files
+  const badHash = Object.assign({}, metadata, {
+    version: '1.0.5',
+    sha256: { 'app.js': '0'.repeat(64), 'styles.css': sha256(css) },
+  });
+  const s2 = createUpdaterSandbox({ remoteMeta: badHash, localVersion: metadata.version, appText: app, cssText: css });
+  await s2.updater.checkAndApplyUpdates();
+  assert.equal(s2.updater.getStatus().state, 'error');
+  assert.equal(s2.files.has('/extension/client/app.js'), false);
+
+  // 4. Prompts reinstall when minLoaderVersion exceeds current loader
+  const needsReinstall = Object.assign({}, metadata, { version: '1.1.0', minLoaderVersion: '1.1.0' });
+  const s3 = createUpdaterSandbox({ remoteMeta: needsReinstall, localVersion: metadata.version, appText: app, cssText: css });
+  await s3.updater.checkAndApplyUpdates();
+  assert.equal(s3.updater.getStatus().state, 'reinstall');
+  assert.equal(s3.files.has('/extension/client/app.js'), false);
+  assert.match(s3.toasts[0].textContent, /requires reinstalling/);
 });

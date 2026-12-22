@@ -74,10 +74,10 @@ Every request uses the user's `cc_live_<48-hex>` key generated in `/account`:
 - Preferred header: `x-crewcut-api-key: cc_live_...`
 - Also accepted by `nle-plugin` and `upload-sign`: `Authorization: Bearer cc_live_...`
 - CORS headers allowed on both functions include `authorization, x-client-info, apikey, content-type, x-crewcut-api-key`.
-- Plan enforcement: `plus` and `studio` only; `free` and `starter` receive HTTP `403`:
+- Plan enforcement: `starter`, `plus`, and `studio`; `free` receives HTTP `403`:
   ```json
   {
-    "error": "The Adobe Premiere Pro & After Effects NLE plugin requires a Plus or Studio plan.",
+    "error": "The Adobe Premiere Pro & After Effects plugin requires a Starter, Plus, or Studio plan.",
     "nlePluginRestricted": true,
     "planId": "free"
   }
@@ -232,10 +232,10 @@ Resolved & live smoke-tested on Supabase `sobbjbnalljbqifzcqcf` (`nle-plugin` v5
 1. **Non-Existent DB Columns & Fail-Closed Error Handling — RESOLVED**:
    - `nle-plugin` v5 and `upload-sign` v20 now select only existing columns (`videos.size_bytes`, `folders(id, name, created_at)`), replaced the broken `api_keys -> profiles` embed with an explicit `profiles` lookup, and fail closed with HTTP `500` on DB errors.
 2. **Quota Units — RESOLVED**:
-   - Both `nle-plugin` v5 and `upload-sign` v20 standardize on binary GiB (`BYTES_PER_GB = 1024 * 1024 * 1024`). `Plus` (`75` GiB) = `80,530,636,800` bytes across pre-flight and upload signing.
+   - Both `nle-plugin` and `upload-sign` standardize on binary GiB (`BYTES_PER_GB = 1024 * 1024 * 1024`): `Free` `5` GiB, `Starter` `25` GiB, `Plus` `75` GiB (`80,530,636,800` bytes), `Studio` `150` GiB across pre-flight and upload signing.
 3. **Upload Completion Status Without User JWT — RESOLVED**:
    - `nle-plugin` v5 adds `action: "mark-uploaded"` (`'uploading'` -> `'processing'`, idempotent against `bunny-webhook`).
-   - **Remaining manual check**: Confirm in the Bunny Stream dashboard that libraries `799214` (Plus) and `799215` (Studio) both have `WebhookUrl` set to `https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1/bunny-webhook` so `'processing'` transitions to `'ready'`.
+   - **Remaining manual check**: Confirm in the Bunny Stream dashboard that libraries `799213` (Starter), `799214` (Plus), and `799215` (Studio) all have `WebhookUrl` set to `https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1/bunny-webhook` so `'processing'` transitions to `'ready'`.
 4. **Origin Cutover (`beta.crewcut.in` -> `app.crewcut.in`)**:
    - Both functions strip trailing slashes on `APP_ORIGIN` (currently defaulting to `https://beta.crewcut.in`). Keep the plugin's web/API base URL configurable and prefer backend-returned `reviewUrl`.
 5. **`get-context` Video Limit**:

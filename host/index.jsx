@@ -34,19 +34,6 @@ function __ccDetectHostCode() {
   return "PPRO";
 }
 
-function ccPing() {
-  try {
-    var hostCode = __ccDetectHostCode();
-    return __ccOk({
-      host: hostCode,
-      appName: typeof BridgeTalk !== "undefined" ? String(BridgeTalk.appName || "") : "",
-      appVersion: typeof app !== "undefined" && app && app.version ? String(app.version) : ""
-    });
-  } catch (err) {
-    return __ccErr(err && err.message ? err.message : err, "PING_FAILED");
-  }
-}
-
 function ccGetHostContext() {
   try {
     var hostCode = __ccDetectHostCode();
