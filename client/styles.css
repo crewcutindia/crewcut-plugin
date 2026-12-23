@@ -189,6 +189,13 @@ select {
   flex-shrink: 0;
 }
 
+.topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .icon-btn {
   display: inline-flex;
   align-items: center;
@@ -205,8 +212,8 @@ select {
 }
 
 .icon-btn svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
 .icon-btn:hover:not(:disabled) {

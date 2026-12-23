@@ -4,7 +4,7 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.6';
+  var APP_VERSION = '1.0.7';
   var FEEDBACK_FORM_URL = 'https://tally.so/r/0VQBBB';
   var BETA_NOTICE_STORAGE_KEY = 'crewcut_plugin_beta_notice_seen_v1';
 
@@ -1417,7 +1417,20 @@
   function applyOtaUiPatches() {
     var shell = document.querySelector && document.querySelector('.panel-shell');
     var topbar = shell && shell.querySelector('.topbar');
-    if (!el.btnSettings && topbar) {
+    var topbarActions = topbar && topbar.querySelector('.topbar-actions');
+    if (topbar && !topbarActions) {
+      topbarActions = document.createElement('div');
+      topbarActions.className = 'topbar-actions';
+      var headerActions = topbar.querySelector('.header-actions');
+      if (headerActions) {
+        topbar.insertBefore(topbarActions, headerActions);
+        topbarActions.appendChild(headerActions);
+      } else {
+        topbar.appendChild(topbarActions);
+      }
+    }
+
+    if (!el.btnSettings && topbarActions) {
       var settingsRoot = document.createElement('div');
       settingsRoot.id = 'plugin-settings';
       settingsRoot.className = 'plugin-settings';
@@ -1429,7 +1442,7 @@
       settingsButton.setAttribute('aria-expanded', 'false');
       settingsButton.setAttribute('aria-controls', 'settings-panel');
       settingsButton.title = 'Settings';
-      settingsButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .33 1.82l.06.06-1.5 2.6-.08-.02a1.65 1.65 0 0 0-1.78.53l-.05.07h-3l-.02-.08a1.65 1.65 0 0 0-1.4-1.2l-.09-.01-2.6-1.5.02-.09a1.65 1.65 0 0 0-.53-1.78l-.07-.05v-3l.08-.02a1.65 1.65 0 0 0 .53-1.78l-.02-.09 2.6-1.5.09.01a1.65 1.65 0 0 0 1.4-1.2l.02-.08h3l.05.07a1.65 1.65 0 0 0 1.78.53l.08-.02 1.5 2.6-.06.06a1.65 1.65 0 0 0-.33 1.82l.08.02v3z"/></svg>';
+      settingsButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.09a2 2 0 0 1 1 1.73v.5a2 2 0 0 1-1 1.73l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.73l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
 
       var settingsPanel = document.createElement('section');
       settingsPanel.id = 'settings-panel';
@@ -1456,7 +1469,7 @@
 
       settingsPanel.append(settingsHeading, feedbackButton, versionLine);
       settingsRoot.append(settingsButton, settingsPanel);
-      topbar.appendChild(settingsRoot);
+      topbarActions.appendChild(settingsRoot);
       el.settingsRoot = settingsRoot;
       el.btnSettings = settingsButton;
       el.settingsPanel = settingsPanel;

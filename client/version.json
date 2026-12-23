@@ -1,10 +1,10 @@
 {
-  "version": "1.0.6",
+  "version": "1.0.7",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-23T17:08:05Z",
-  "changelog": "Added a first-run beta notice and settings access to the feedback form and plugin version.",
+  "publishedAt": "2026-12-23T17:41:40Z",
+  "changelog": "Tightened the Adobe toolbar spacing and updated the settings gear icon.",
   "sha256": {
-    "app.js": "E1B137975944A525B700FB643DB3BD45B283EE858983CB744FD5A97FAE2904E6",
-    "styles.css": "8183974617329377C286F6C22509C02789E8CD2F319FF5A011F543E6733787EE"
+    "app.js": "D47F43E90ED798F59624D0093E80EDFE7FC633A9F04F63E9BCA6F5A41E67081D",
+    "styles.css": "4B6BF3463D3C9D0423B28F0B37B959405030C2CCD8EF4FC4697249BF107392EA"
   }
 }
