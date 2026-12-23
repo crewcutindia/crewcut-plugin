@@ -4,7 +4,9 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.5';
+  var APP_VERSION = '1.0.6';
+  var FEEDBACK_FORM_URL = 'https://tally.so/r/0VQBBB';
+  var BETA_NOTICE_STORAGE_KEY = 'crewcut_plugin_beta_notice_seen_v1';
 
   // Existing OTA installations only receive app.js and styles.css, not lib updates.
   function migrateAppUrl(value) {
@@ -104,6 +106,12 @@
     btnVersionInfo: document.getElementById('btn-version-info'),
     runtimeStatus: document.getElementById('runtime-status'),
     statusDetails: document.getElementById('status-details'),
+    settingsRoot: document.getElementById('plugin-settings'),
+    btnSettings: document.getElementById('btn-settings'),
+    settingsPanel: document.getElementById('settings-panel'),
+    btnFeedbackForm: document.getElementById('btn-feedback-form'),
+    settingsVersion: document.getElementById('settings-version'),
+    betaNotice: document.getElementById('beta-notice'),
   };
 
   var config = Cep.loadConfig();
@@ -233,6 +241,7 @@
 
   function renderVersionBar() {
     if (!el.btnVersionInfo || !el.runtimeStatus) return;
+    if (el.settingsVersion) el.settingsVersion.textContent = updaterStatus.version || APP_VERSION;
     var hostTag = currentHost && currentHost.inCep
       ? (currentHost.host + (currentHost.appVersion ? ' ' + String(currentHost.appVersion).split('.').slice(0, 2).join('.') : ''))
       : 'Preview';
@@ -1091,6 +1100,7 @@
         apiKey: el.apiKeyInput.value.trim(),
         apiBaseUrl: Format.normalizeBaseUrl(el.apiBaseInput.value, config.apiBaseUrl),
         appOrigin: appOrigin(el.appOriginInput.value || config.appOrigin),
+        betaNoticeSeen: config.betaNoticeSeen,
       };
 
       el.btnLinkAccount.disabled = true;
@@ -1300,6 +1310,57 @@
       });
     }
 
+    if (el.btnSettings && el.settingsPanel) {
+      var closeSettings = function (restoreFocus) {
+        el.settingsPanel.hidden = true;
+        el.btnSettings.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) el.btnSettings.focus();
+      };
+
+      el.btnSettings.addEventListener('click', function () {
+        var isOpening = el.settingsPanel.hidden;
+        el.settingsPanel.hidden = !isOpening;
+        el.btnSettings.setAttribute('aria-expanded', isOpening ? 'true' : 'false');
+      });
+      el.settingsPanel.addEventListener('click', function (event) {
+        event.stopPropagation();
+      });
+      document.addEventListener('pointerdown', function (event) {
+        if (el.settingsPanel && !el.settingsPanel.hidden && !el.settingsRoot.contains(event.target)) {
+          closeSettings(false);
+        }
+      });
+      document.addEventListener('focusin', function (event) {
+        if (el.settingsPanel && !el.settingsPanel.hidden && !el.settingsRoot.contains(event.target)) {
+          closeSettings(false);
+        }
+      });
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && !el.settingsPanel.hidden) {
+          event.preventDefault();
+          closeSettings(true);
+        }
+      });
+      if (el.btnFeedbackForm) {
+        el.btnFeedbackForm.addEventListener('click', function () {
+          closeSettings(false);
+          Cep.openExternalUrl(FEEDBACK_FORM_URL);
+        });
+      }
+    }
+
+    if (el.betaNotice) {
+      el.betaNotice.addEventListener('close', function () {
+        config.betaNoticeSeen = true;
+        try {
+          root.localStorage.setItem(BETA_NOTICE_STORAGE_KEY, 'true');
+        } catch (_) {}
+        try {
+          config = Cep.saveConfig(Object.assign({}, config, { betaNoticeSeen: true }));
+        } catch (_) {}
+      });
+    }
+
     if (el.runtimeStatus) {
       el.runtimeStatus.addEventListener('click', function () {
         if (!activeStatusText && updaterStatus.state === 'updated' && root.location && typeof root.location.reload === 'function') {
@@ -1352,8 +1413,86 @@
     });
   }
 
-  // Keep existing OTA installs (which only pull app.js/styles.css) aligned with current HTML copy and footer.
+  // Keep existing OTA installs (which only pull app.js/styles.css) aligned with current UI copy and controls.
   function applyOtaUiPatches() {
+    var shell = document.querySelector && document.querySelector('.panel-shell');
+    var topbar = shell && shell.querySelector('.topbar');
+    if (!el.btnSettings && topbar) {
+      var settingsRoot = document.createElement('div');
+      settingsRoot.id = 'plugin-settings';
+      settingsRoot.className = 'plugin-settings';
+      var settingsButton = document.createElement('button');
+      settingsButton.type = 'button';
+      settingsButton.id = 'btn-settings';
+      settingsButton.className = 'icon-btn';
+      settingsButton.setAttribute('aria-label', 'Settings');
+      settingsButton.setAttribute('aria-expanded', 'false');
+      settingsButton.setAttribute('aria-controls', 'settings-panel');
+      settingsButton.title = 'Settings';
+      settingsButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .33 1.82l.06.06-1.5 2.6-.08-.02a1.65 1.65 0 0 0-1.78.53l-.05.07h-3l-.02-.08a1.65 1.65 0 0 0-1.4-1.2l-.09-.01-2.6-1.5.02-.09a1.65 1.65 0 0 0-.53-1.78l-.07-.05v-3l.08-.02a1.65 1.65 0 0 0 .53-1.78l-.02-.09 2.6-1.5.09.01a1.65 1.65 0 0 0 1.4-1.2l.02-.08h3l.05.07a1.65 1.65 0 0 0 1.78.53l.08-.02 1.5 2.6-.06.06a1.65 1.65 0 0 0-.33 1.82l.08.02v3z"/></svg>';
+
+      var settingsPanel = document.createElement('section');
+      settingsPanel.id = 'settings-panel';
+      settingsPanel.className = 'settings-panel';
+      settingsPanel.setAttribute('aria-labelledby', 'settings-heading');
+      settingsPanel.hidden = true;
+      var settingsHeading = document.createElement('h2');
+      settingsHeading.id = 'settings-heading';
+      settingsHeading.className = 'settings-heading';
+      settingsHeading.textContent = 'Settings';
+      var feedbackButton = document.createElement('button');
+      feedbackButton.type = 'button';
+      feedbackButton.id = 'btn-feedback-form';
+      feedbackButton.className = 'settings-action';
+      feedbackButton.textContent = 'Give feedback';
+      var versionLine = document.createElement('p');
+      versionLine.className = 'settings-version muted-copy';
+      versionLine.appendChild(document.createTextNode('Version '));
+      var versionValue = document.createElement('span');
+      versionValue.id = 'settings-version';
+      versionValue.className = 'mono tabular-nums';
+      versionValue.textContent = APP_VERSION;
+      versionLine.appendChild(versionValue);
+
+      settingsPanel.append(settingsHeading, feedbackButton, versionLine);
+      settingsRoot.append(settingsButton, settingsPanel);
+      topbar.appendChild(settingsRoot);
+      el.settingsRoot = settingsRoot;
+      el.btnSettings = settingsButton;
+      el.settingsPanel = settingsPanel;
+      el.btnFeedbackForm = feedbackButton;
+      el.settingsVersion = versionValue;
+    }
+
+    if (!el.betaNotice && shell) {
+      var betaDialog = document.createElement('dialog');
+      betaDialog.id = 'beta-notice';
+      betaDialog.className = 'beta-notice';
+      betaDialog.setAttribute('aria-labelledby', 'beta-notice-title');
+      betaDialog.setAttribute('aria-describedby', 'beta-notice-copy');
+      var betaHeading = document.createElement('h1');
+      betaHeading.id = 'beta-notice-title';
+      betaHeading.className = 'beta-notice-title';
+      betaHeading.textContent = 'CrewCut is in beta';
+      var betaCopy = document.createElement('p');
+      betaCopy.id = 'beta-notice-copy';
+      betaCopy.className = 'muted-copy beta-notice-copy';
+      betaCopy.textContent = 'The Adobe Premiere Pro and After Effects plugin is in beta. We’re still building it, so some parts may be incomplete or change over time. Use Settings → Give feedback to tell us what you need.';
+      var betaForm = document.createElement('form');
+      betaForm.method = 'dialog';
+      betaForm.className = 'beta-notice-actions';
+      var betaContinue = document.createElement('button');
+      betaContinue.type = 'submit';
+      betaContinue.value = 'continue';
+      betaContinue.className = 'btn btn-primary';
+      betaContinue.autofocus = true;
+      betaContinue.textContent = 'Continue';
+      betaForm.appendChild(betaContinue);
+      betaDialog.append(betaHeading, betaCopy, betaForm);
+      document.body.appendChild(betaDialog);
+      el.betaNotice = betaDialog;
+    }
+
     var apiHint = document.getElementById('api-key-hint');
     if (apiHint && /Plus or Studio/i.test(apiHint.textContent || '')) {
       apiHint.textContent = 'Starts with ';
@@ -1457,6 +1596,16 @@
       });
     } else {
       renderVersionBar();
+    }
+
+    var betaNoticeSeen = !!config.betaNoticeSeen;
+    if (!betaNoticeSeen) {
+      try {
+        betaNoticeSeen = root.localStorage.getItem(BETA_NOTICE_STORAGE_KEY) === 'true';
+      } catch (_) {}
+    }
+    if (!betaNoticeSeen && el.betaNotice && typeof el.betaNotice.showModal === 'function') {
+      el.betaNotice.showModal();
     }
 
     if (!config.apiKey) {

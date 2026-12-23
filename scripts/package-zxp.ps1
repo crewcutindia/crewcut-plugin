@@ -9,58 +9,76 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $DistDir = Join-Path $RepoRoot 'dist'
-$StagingDir = Join-Path $DistDir 'staging'
+$StagingDir = Join-Path ([System.IO.Path]::GetTempPath()) ('crewcut-zxp-staging-' + [Guid]::NewGuid().ToString('N'))
 $OutZxp = Join-Path $DistDir 'crewcut-nle-plugin.zxp'
-$OutZip = Join-Path $DistDir 'crewcut-nle-plugin.zip'
+$OutDevZxp = Join-Path $DistDir 'crewcut-nle-plugin-dev-self-signed.zxp'
+$GeneratedCertPath = $null
 
-if (Test-Path $StagingDir) {
-  Remove-Item $StagingDir -Recurse -Force
-}
 New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
 
-foreach ($rel in @('CSXS', 'client', 'host', 'node_modules', 'package.json')) {
-  $src = Join-Path $RepoRoot $rel
-  if (Test-Path $src) {
-    Copy-Item $src (Join-Path $StagingDir $rel) -Recurse -Force
+try {
+  foreach ($rel in @('CSXS', 'client', 'host', 'node_modules', 'package.json')) {
+    $src = Join-Path $RepoRoot $rel
+    if (Test-Path $src) {
+      Copy-Item $src (Join-Path $StagingDir $rel) -Recurse -Force
+    }
   }
-}
 
-Write-Host "Staged clean release bundle at $StagingDir"
+  Write-Host 'Staged clean release bundle in a temporary folder.'
 
-$zxpCmd = Get-Command $ZxpSignCmdPath -ErrorAction SilentlyContinue
-if (-not $zxpCmd) {
-  if (Test-Path $OutZip) {
-    Remove-Item $OutZip -Force
+  $zxpCmd = Get-Command $ZxpSignCmdPath -ErrorAction SilentlyContinue
+  if (-not $zxpCmd) {
+    throw 'ZXPSignCmd was not found. No installable package was created. Install the signing tool and rerun with a distribution certificate.'
   }
-  Compress-Archive -Path (Join-Path $StagingDir '*') -DestinationPath $OutZip -Force
-  Write-Host "ZXPSignCmd not found in PATH. Created unsigned staging archive: $OutZip"
-  Write-Host 'To sign a distributable .zxp, install ZXPSignCmd and rerun with -CertPath <p12> -CertPassword <pass> (or -SelfSigned).'
-  exit 0
-}
 
-if (-not $CertPath) {
-  if (-not $SelfSigned) {
-    throw 'Specify -CertPath and -CertPassword, or pass -SelfSigned to generate a test certificate.'
+  if ($SelfSigned -and $CertPath) {
+    throw 'SelfSigned cannot be combined with a distribution certificate path.'
   }
-  $CertPath = Join-Path $DistDir 'dev-cert.p12'
-  if (-not $CertPassword) {
-    $CertPassword = 'crewcut-dev-cert'
-  }
-  if (-not (Test-Path $CertPath)) {
-    & $zxpCmd.Source -selfSignedCert 'IN' 'CrewCut' 'CrewCut' 'CrewCut' $CertPassword $CertPath
+
+  if ($SelfSigned) {
+    $GeneratedCertPath = Join-Path ([System.IO.Path]::GetTempPath()) ('crewcut-dev-cert-' + [Guid]::NewGuid().ToString('N') + '.p12')
+    $CertPath = $GeneratedCertPath
+    if (-not $CertPassword) {
+      $CertPassword = 'crewcut-dev-cert'
+    }
+    Push-Location -LiteralPath $StagingDir
+    try {
+      & $zxpCmd.Source -selfSignedCert 'IN' 'CrewCut' 'CrewCut' 'CrewCut' $CertPassword $CertPath
+    } finally {
+      Pop-Location
+    }
     if ($LASTEXITCODE -ne 0) {
       throw "ZXPSignCmd -selfSignedCert failed with exit code $LASTEXITCODE"
     }
+    $OutZxp = $OutDevZxp
+  } elseif (-not $CertPath) {
+    throw 'Specify -CertPath and -CertPassword, or pass -SelfSigned to generate a development certificate.'
+  } elseif (-not (Test-Path $CertPath)) {
+    throw "Signing certificate was not found: $CertPath"
+  } elseif (-not $CertPassword) {
+    throw 'CertPassword is required when signing with a distribution certificate.'
+  }
+
+  if (Test-Path -LiteralPath $OutZxp) {
+    throw "Output already exists; move it aside before building again: $OutZxp"
+  }
+
+  Push-Location -LiteralPath $StagingDir
+  try {
+    & $zxpCmd.Source -sign $StagingDir $OutZxp $CertPath $CertPassword
+  } finally {
+    Pop-Location
+  }
+  if ($LASTEXITCODE -ne 0) {
+    throw "ZXPSignCmd -sign failed with exit code $LASTEXITCODE"
+  }
+
+  Write-Host "Signed ZXP created: $OutZxp"
+} finally {
+  if (Test-Path $StagingDir) {
+    Remove-Item -LiteralPath $StagingDir -Recurse -Force
+  }
+  if ($GeneratedCertPath -and (Test-Path $GeneratedCertPath)) {
+    Remove-Item -LiteralPath $GeneratedCertPath -Force
   }
 }
-
-if (Test-Path $OutZxp) {
-  Remove-Item $OutZxp -Force
-}
-
-& $zxpCmd.Source -sign $StagingDir $OutZxp $CertPath $CertPassword
-if ($LASTEXITCODE -ne 0) {
-  throw "ZXPSignCmd -sign failed with exit code $LASTEXITCODE"
-}
-
-Write-Host "Signed ZXP created: $OutZxp"

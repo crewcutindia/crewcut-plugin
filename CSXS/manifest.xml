@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="7.0"
                    ExtensionBundleId="in.crewcut.nle"
-                   ExtensionBundleVersion="1.0.5"
+                   ExtensionBundleVersion="1.0.6"
                    ExtensionBundleName="CrewCut"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="in.crewcut.nle.panel" Version="1.0.5" />
+    <Extension Id="in.crewcut.nle.panel" Version="1.0.6" />
   </ExtensionList>
 
   <ExecutionEnvironment>

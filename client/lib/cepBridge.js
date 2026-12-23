@@ -340,6 +340,7 @@
       apiKey: '',
       apiBaseUrl: Api.DEFAULT_API_BASE_URL,
       appOrigin: Api.DEFAULT_APP_ORIGIN,
+      betaNoticeSeen: false,
     };
 
     var filePath = getConfigFilePath();
@@ -353,6 +354,7 @@
             apiKey: String((parsed && parsed.apiKey) || ''),
             apiBaseUrl: Format.normalizeBaseUrl(parsed && parsed.apiBaseUrl, Api.DEFAULT_API_BASE_URL),
             appOrigin: Format.normalizeBaseUrl(Api.migrateAppUrl(parsed && parsed.appOrigin), Api.DEFAULT_APP_ORIGIN),
+            betaNoticeSeen: !!(parsed && parsed.betaNoticeSeen),
           };
         }
       } catch (_) {}
@@ -367,6 +369,7 @@
         apiKey: String((parsedLocal && parsedLocal.apiKey) || ''),
         apiBaseUrl: Format.normalizeBaseUrl(parsedLocal && parsedLocal.apiBaseUrl, Api.DEFAULT_API_BASE_URL),
         appOrigin: Format.normalizeBaseUrl(Api.migrateAppUrl(parsedLocal && parsedLocal.appOrigin), Api.DEFAULT_APP_ORIGIN),
+        betaNoticeSeen: !!(parsedLocal && parsedLocal.betaNoticeSeen),
       };
     } catch (_) {
       return defaults;
@@ -379,6 +382,7 @@
       apiKey: String(cfg.apiKey || '').trim(),
       apiBaseUrl: Format.normalizeBaseUrl(cfg.apiBaseUrl, Api.DEFAULT_API_BASE_URL),
       appOrigin: Format.normalizeBaseUrl(Api.migrateAppUrl(cfg.appOrigin), Api.DEFAULT_APP_ORIGIN),
+      betaNoticeSeen: !!cfg.betaNoticeSeen,
     };
 
     var filePath = getConfigFilePath();
