@@ -22,7 +22,7 @@ import webbrowser
 API_BASE_URL = "https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1"
 CHUNK_SIZE = 5 * 1024 * 1024
 PLUGIN_LABEL = "CrewCut for DaVinci Resolve Studio"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.2.1"
 FEEDBACK_FORM_URL = "https://tally.so/r/0VQBBB"
 _CONFIG_LOCK = threading.Lock()
 
