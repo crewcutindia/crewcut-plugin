@@ -82,7 +82,7 @@ Per `Crewcut` PRD v3 + Ponytail discipline, the following are **excluded from v1
 - **In-panel comment replying or comment deletion** (editor replies/deletes on the web app; `comment-reply` only accepts Supabase user JWT today).
 - **Creating, renaming, or deleting folders inside the plugin** (managed on the web library; `nle-plugin` is read-only for folders).
 - **UXP dual-runtime build** (CEP covers both Premiere Pro and After Effects in one codebase).
-- **Frame-drawing / canvas annotations**, **video version stacks**, **nested folders**, **team seats / roles**, **reviewer downloads**, **Rush transcoding controls** (`rush_minutes = 0` for all tiers at launch).
+- **Frame-drawing / canvas annotations**, **video version stacks**, **team seats / roles**.
 - **Custom built-in FFmpeg/transcoder binaries** (use Adobe Media Encoder / After Effects native H.264 render).
 
 ---

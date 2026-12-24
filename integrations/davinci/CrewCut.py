@@ -6,11 +6,12 @@ This is a workflow script, not an Electron plug-in.
 """
 
 import base64
+import datetime
 import json
-import math
+import mimetypes
 import os
 import queue
-import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -21,8 +22,9 @@ import webbrowser
 API_BASE_URL = "https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1"
 CHUNK_SIZE = 5 * 1024 * 1024
 PLUGIN_LABEL = "CrewCut for DaVinci Resolve Studio"
-PLUGIN_VERSION = "0.1.1"
+PLUGIN_VERSION = "0.2.0"
 FEEDBACK_FORM_URL = "https://tally.so/r/0VQBBB"
+_CONFIG_LOCK = threading.Lock()
 
 
 class CrewCutError(Exception):
@@ -30,13 +32,105 @@ class CrewCutError(Exception):
 
 
 def _config_path():
-    if sys.platform.startswith("win"):
+    if sys_platform().startswith("win"):
         root = os.environ.get("APPDATA") or os.path.expanduser("~")
         return os.path.join(root, "CrewCut", "resolve.json")
-    if sys.platform == "darwin":
+    if sys_platform() == "darwin":
         return os.path.expanduser("~/Library/Application Support/CrewCut/resolve.json")
     root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(root, "CrewCut", "resolve.json")
+
+
+def sys_platform():
+    import sys
+    return sys.platform
+
+
+def _format_bytes(num_bytes):
+    value = float(max(0, num_bytes or 0))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return ("%d %s" % (int(value), unit)) if unit == "B" else ("%.1f %s" % (value, unit))
+        value /= 1024.0
+    return "0 B"
+
+
+def _detect_mime_type(file_name):
+    lower = str(file_name or "").lower()
+    if lower.endswith(".mov"):
+        return "video/quicktime"
+    if lower.endswith(".mkv"):
+        return "video/x-matroska"
+    if lower.endswith(".webm"):
+        return "video/webm"
+    if lower.endswith(".avi"):
+        return "video/x-msvideo"
+    guessed, _enc = mimetypes.guess_type(lower)
+    if guessed and guessed.startswith("video/"):
+        return guessed
+    return "video/mp4"
+
+
+def _migrate_app_url(value):
+    if not isinstance(value, str) or not value:
+        return value
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme == "https" and parsed.netloc == "beta.crewcut.in":
+        return urllib.parse.urlunparse(parsed._replace(netloc="app.crewcut.in"))
+    return value
+
+
+def _folder_path_label(folder, by_id):
+    parts = [str(folder.get("name") or "Untitled Folder")]
+    seen = {folder.get("id")}
+    parent_id = folder.get("parent_id")
+    while parent_id and parent_id in by_id and parent_id not in seen:
+        seen.add(parent_id)
+        parent = by_id[parent_id]
+        parts.insert(0, str(parent.get("name") or "Folder"))
+        parent_id = parent.get("parent_id")
+    return " / ".join(parts)
+
+
+def _root_project_id(folder_id, folders):
+    if not folder_id:
+        return ""
+    by_id = {f.get("id"): f for f in folders if f.get("id")}
+    curr = by_id.get(folder_id)
+    seen = set()
+    while curr and curr.get("parent_id") in by_id and curr.get("id") not in seen:
+        seen.add(curr.get("id"))
+        curr = by_id[curr.get("parent_id")]
+    return str(curr.get("id") if curr else folder_id)
+
+
+def _group_comments(comments):
+    replies_by_parent = {}
+    top_level = []
+    for comment in comments or []:
+        parent_id = comment.get("parentId")
+        if parent_id:
+            replies_by_parent.setdefault(parent_id, []).append(comment)
+        else:
+            top_level.append(comment)
+    ordered = []
+    seen = set()
+    for comment in top_level:
+        cid = comment.get("id")
+        if cid:
+            seen.add(cid)
+        ordered.append(comment)
+        for reply in replies_by_parent.get(cid, []):
+            rid = reply.get("id")
+            if rid:
+                seen.add(rid)
+            item = dict(reply)
+            item["isReply"] = True
+            ordered.append(item)
+    for comment in comments or []:
+        if comment.get("id") not in seen:
+            ordered.append(comment)
+    return ordered
 
 
 def load_config():
@@ -51,19 +145,29 @@ def load_config():
         return {"apiKey": "", "betaNoticeSeen": False}
 
 
-def save_config(api_key, beta_notice_seen=None):
+def save_config(api_key=None, beta_notice_seen=None):
     path = _config_path()
-    if beta_notice_seen is None:
-        beta_notice_seen = load_config().get("betaNoticeSeen", False)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp_path = path + ".tmp"
-    with open(temp_path, "w", encoding="utf-8") as config_file:
-        json.dump({"apiKey": api_key, "betaNoticeSeen": bool(beta_notice_seen)}, config_file)
-    try:
-        os.chmod(temp_path, 0o600)
-    except OSError:
-        pass
-    os.replace(temp_path, path)
+    with _CONFIG_LOCK:
+        existing = load_config()
+        next_key = existing["apiKey"] if api_key is None else api_key
+        next_seen = existing["betaNoticeSeen"] if beta_notice_seen is None else bool(beta_notice_seen)
+        config_dir = os.path.dirname(path)
+        os.makedirs(config_dir, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(prefix="resolve-", suffix=".tmp", dir=config_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as config_file:
+                json.dump({"apiKey": next_key, "betaNoticeSeen": next_seen}, config_file)
+            try:
+                os.chmod(temp_path, 0o600)
+            except OSError:
+                pass
+            os.replace(temp_path, path)
+        except Exception:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+            raise
 
 
 def _decode_response(response):
@@ -76,16 +180,15 @@ def _decode_response(response):
         return {"error": raw.decode("utf-8", "replace")[:500]}
 
 
-def _post_json(url, payload, api_key=None):
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+def _request_json(url, method="POST", payload=None, api_key=None):
+    headers = {"Accept": "application/json"}
+    data = None
     if api_key:
         headers["x-crewcut-api-key"] = api_key
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
+    if method != "GET":
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(payload or {}).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=45) as response:
             body = _decode_response(response)
@@ -101,11 +204,93 @@ def _post_json(url, payload, api_key=None):
 
 
 def call_nle(api_key, payload):
-    return _post_json(API_BASE_URL + "/nle-plugin", payload, api_key)
+    return _request_json(API_BASE_URL + "/nle-plugin", "POST", payload, api_key)
 
 
 def call_upload_sign(api_key, payload):
-    return _post_json(API_BASE_URL + "/upload-sign", payload, api_key)
+    return _request_json(API_BASE_URL + "/upload-sign", "POST", payload, api_key)
+
+
+def call_video_delete(api_key, video_id):
+    return _request_json(API_BASE_URL + "/video-delete", "POST", {"videoId": video_id}, api_key)
+
+
+def call_encoding_progress(api_key, video_ids):
+    return _request_json(API_BASE_URL + "/video-encoding-progress", "POST", {"videoIds": video_ids}, api_key)
+
+
+def call_list_files(api_key, project_id, folder_id=None):
+    qs = "action=list&projectId=" + urllib.parse.quote(str(project_id))
+    if folder_id and folder_id != project_id:
+        qs += "&folderId=" + urllib.parse.quote(str(folder_id))
+    return _request_json(API_BASE_URL + "/file-storage?" + qs, "GET", None, api_key)
+
+
+def call_file_download_url(api_key, file_id):
+    qs = "action=signed-url&json=true&fileId=" + urllib.parse.quote(str(file_id))
+    return _request_json(API_BASE_URL + "/file-storage?" + qs, "GET", None, api_key)
+
+
+def upload_project_file(api_key, project_id, file_path, folder_id=None, remaining_bytes=None):
+    path = os.path.abspath(os.path.expanduser(file_path.strip()))
+    if not os.path.isfile(path):
+        raise CrewCutError("Choose an existing companion file first.")
+    size_bytes = os.path.getsize(path)
+    if size_bytes <= 0:
+        raise CrewCutError("The selected file is empty.")
+    if remaining_bytes is not None and size_bytes > remaining_bytes:
+        raise CrewCutError("File (%s) exceeds remaining storage quota (%s)." % (
+            _format_bytes(size_bytes), _format_bytes(remaining_bytes)
+        ))
+    file_name = os.path.basename(path)
+    content_type = "application/octet-stream"
+    signed = _request_json(
+        API_BASE_URL + "/file-storage?action=upload-sign",
+        "POST",
+        {
+            "projectId": str(project_id),
+            "folderId": str(folder_id) if folder_id and folder_id != project_id else None,
+            "filename": file_name,
+            "sizeBytes": size_bytes,
+            "contentType": content_type,
+        },
+        api_key,
+    )
+    upload_url = signed.get("uploadUrl") if isinstance(signed, dict) else None
+    if not upload_url:
+        raise CrewCutError("File upload sign failed.")
+    is_direct = signed.get("mode") == "direct"
+    headers = {
+        "Content-Type": signed.get("contentType") or content_type,
+        "Content-Length": str(size_bytes),
+    }
+    # Never forward the CrewCut API key to the external Bunny upload gateway.
+    if not is_direct:
+        headers["x-crewcut-api-key"] = api_key
+    with open(path, "rb") as stream:
+        req = urllib.request.Request(
+            upload_url,
+            data=stream,
+            headers=headers,
+            method=signed.get("method") or ("PUT" if is_direct else "POST"),
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=1800) as response:
+                result = _decode_response(response)
+        except urllib.error.HTTPError as exc:
+            body = _decode_response(exc)
+            detail = body.get("error") if isinstance(body, dict) else None
+            raise CrewCutError(detail or "File upload failed (HTTP " + str(exc.code) + ")")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise CrewCutError("File upload failed: " + str(exc))
+    if not is_direct:
+        return result
+    return _request_json(
+        API_BASE_URL + "/file-storage?action=upload-complete",
+        "POST",
+        {"uploadToken": signed.get("uploadToken")},
+        api_key,
+    )
 
 
 def _tus_request(url, method, headers, data=None):
@@ -119,23 +304,47 @@ def _tus_request(url, method, headers, data=None):
         raise CrewCutError("Video upload failed: " + str(exc))
 
 
-def upload_export(api_key, file_path, on_progress=None):
+def upload_export(
+    api_key,
+    file_path,
+    on_progress=None,
+    title=None,
+    folder_id=None,
+    instant_playback=True,
+    allow_download=False,
+    remaining_bytes=None,
+):
     path = os.path.abspath(os.path.expanduser(file_path.strip()))
     if not os.path.isfile(path):
         raise CrewCutError("Choose an existing exported video file first.")
     size_bytes = os.path.getsize(path)
     if size_bytes <= 0:
         raise CrewCutError("The selected video file is empty.")
+    if remaining_bytes is not None and size_bytes > remaining_bytes:
+        raise CrewCutError(
+            "File (%s) exceeds remaining storage quota (%s)."
+            % (_format_bytes(size_bytes), _format_bytes(remaining_bytes))
+        )
     file_name = os.path.basename(path)
-    title = os.path.splitext(file_name)[0] or "Untitled Cut"
+    resolved_title = str(title or "").strip() or os.path.splitext(file_name)[0] or "Untitled Cut"
+    mime_type = _detect_mime_type(file_name)
+    modified_iso = datetime.datetime.fromtimestamp(
+        os.path.getmtime(path), tz=datetime.timezone.utc
+    ).isoformat().replace("+00:00", "Z")
 
     signed = call_upload_sign(api_key, {
-        "title": title,
+        "title": resolved_title,
         "sizeBytes": size_bytes,
-        "folderId": None,
-        "isPremium": False,
-        "instantPlayback": False,
+        "folderId": folder_id or None,
+        "instantPlayback": bool(instant_playback),
+        "allowDownload": bool(allow_download),
         "estimatedDurationSeconds": 0,
+        "originalMetadata": {
+            "filename": file_name,
+            "mimeType": mime_type,
+            "modifiedAt": modified_iso,
+            "tracks": [],
+        },
     })
     endpoint = signed.get("tusEndpoint") or signed.get("uploadUrl")
     auth_headers = signed.get("authHeaders") or {}
@@ -143,7 +352,6 @@ def upload_export(api_key, file_path, on_progress=None):
         raise CrewCutError("CrewCut did not return an upload session.")
 
     metadata = "filename " + base64.b64encode(file_name.encode("utf-8")).decode("ascii")
-    mime_type = "video/quicktime" if file_name.lower().endswith(".mov") else "video/mp4"
     metadata += ",filetype " + base64.b64encode(mime_type.encode("ascii")).decode("ascii")
     headers = dict(auth_headers)
     headers.update({
@@ -160,6 +368,7 @@ def upload_export(api_key, file_path, on_progress=None):
     offset = 0
     with open(path, "rb") as video_file:
         while offset < size_bytes:
+            video_file.seek(offset)
             chunk = video_file.read(min(CHUNK_SIZE, size_bytes - offset))
             if not chunk:
                 raise CrewCutError("The video file ended before its reported size.")
@@ -171,7 +380,16 @@ def upload_export(api_key, file_path, on_progress=None):
             })
             with _tus_request(upload_url, "PATCH", patch_headers, chunk) as response:
                 next_offset = response.headers.get("Upload-Offset")
-            offset = int(next_offset) if next_offset is not None else offset + len(chunk)
+            if next_offset is None:
+                new_offset = offset + len(chunk)
+            else:
+                try:
+                    new_offset = int(next_offset)
+                except ValueError as exc:
+                    raise CrewCutError("Upload server returned an invalid offset.") from exc
+            if new_offset <= offset or new_offset > size_bytes:
+                raise CrewCutError("Upload server returned an invalid offset.")
+            offset = new_offset
             if on_progress:
                 on_progress(min(100, int((offset * 100) / size_bytes)))
 
@@ -181,8 +399,8 @@ def upload_export(api_key, file_path, on_progress=None):
         "sizeBytes": size_bytes,
     })
     return {
-        "title": title,
-        "reviewUrl": signed.get("reviewUrl") or "",
+        "title": resolved_title,
+        "reviewUrl": _migrate_app_url(signed.get("reviewUrl") or ""),
         "videoId": signed["videoId"],
     }
 
@@ -236,7 +454,10 @@ def _frames_to_timecode(frame_number, nominal, drop_frames, use_drop):
 
 
 def seek_comment(timeline, comment):
-    seconds = max(0.0, float(comment.get("timecodeSeconds") or 0))
+    raw_tc = comment.get("timecodeSeconds")
+    if raw_tc is None or raw_tc == "":
+        raise CrewCutError("This is a general comment with no timestamp.")
+    seconds = max(0.0, float(raw_tc))
     rate = _frame_rate(timeline)
     nominal, drop_frames = _nominal_rate(rate)
     start_frames, use_drop = _timecode_to_frames(timeline.GetStartTimecode(), nominal, drop_frames)
@@ -263,6 +484,8 @@ def sync_markers(timeline, comments):
 
     added = 0
     skipped = 0
+    failed = 0
+    skipped_general = 0
     for comment in comments:
         comment_id = str(comment.get("id") or "").strip()
         if not comment_id:
@@ -271,15 +494,30 @@ def sync_markers(timeline, comments):
         if custom_data in existing_ids:
             skipped += 1
             continue
-        seconds = max(0.0, float(comment.get("timecodeSeconds") or 0))
+        raw_tc = comment.get("timecodeSeconds")
+        if raw_tc is None or raw_tc == "":
+            skipped_general += 1
+            continue
+        seconds = max(0.0, float(raw_tc))
         frame_id = int(round(seconds * rate))
         author = str(comment.get("author") or "Client").strip()
         body = str(comment.get("text") or "").strip()
+        has_voice = bool(comment.get("voiceNoteUrl") or comment.get("voice_note_url"))
+        image_urls = comment.get("imageUrls") or []
+        if has_voice:
+            body = (body + "\n" if body else "") + "[Voice Note in Review]"
+        if image_urls:
+            body = (body + "\n" if body else "") + "[%d %s attached in Review]" % (
+                len(image_urls), "image" if len(image_urls) == 1 else "images"
+            )
         note = body[:1500] + ("\n" if body else "") + "CrewCut comment " + comment_id
-        if timeline.AddMarker(frame_id, "Cyan", ("CrewCut - " + author)[:80], note, 1, custom_data):
+        label = ("CrewCut - " + author + (" [Voice]" if has_voice else ""))[:80]
+        if timeline.AddMarker(frame_id, "Cyan", label, note, 1, custom_data):
             added += 1
             existing_ids.add(custom_data)
-    return added, skipped
+        else:
+            failed += 1
+    return added, skipped, failed, skipped_general
 
 
 def _active_timeline(resolve_app):
@@ -300,49 +538,88 @@ def _run_workflow():
         "apiKey": config.get("apiKey", ""),
         "betaNoticeSeen": config.get("betaNoticeSeen", False),
         "cuts": [],
+        "folders": [],
+        "files": [],
         "comments": [],
+        "encodingProgress": {},
+        "hasMoreVideos": False,
+        "nextOffset": None,
+        "remainingBytes": None,
         "busy": False,
+        "armedDeleteCut": False,
+        "armedDeleteComment": False,
     }
     events = queue.Queue()
     ui = fusion.UIManager
     dispatcher = bmd.UIDispatcher(ui)
 
+    action_button_ids = (
+        "link", "loadMoreCuts", "openReviewLink", "deleteCut",
+        "loadComments", "replySend", "deleteComment", "openCommentImage",
+        "upload", "loadFiles", "uploadFile", "openFile",
+    )
+
     win = dispatcher.AddWindow(
-        {"ID": "CrewCutWindow", "WindowTitle": PLUGIN_LABEL, "Geometry": [100, 100, 440, 720]},
-        [ui.VGroup({"Spacing": 8}, [
+        {"ID": "CrewCutWindow", "WindowTitle": PLUGIN_LABEL, "Geometry": [100, 100, 480, 860]},
+        [ui.VGroup({"Spacing": 6}, [
             ui.HGroup({}, [
-                ui.Label({"Text": "CrewCut for DaVinci Resolve Studio", "Weight": 0.2}),
+                ui.Label({"Text": PLUGIN_LABEL, "Weight": 0.2}),
                 ui.Button({"ID": "settings", "Text": "Settings", "ToolTip": "CrewCut settings"}),
             ]),
             ui.VGroup({"ID": "betaNotice", "Hidden": state["betaNoticeSeen"], "Spacing": 4}, [
                 ui.Label({"Text": "CrewCut is in beta", "Weight": 0.2}),
-                ui.Label({"Text": "The DaVinci Resolve integration is in beta. We’re still building it, so some parts may be incomplete or change over time. Use Settings, then Give feedback, to tell us what you need.", "WordWrap": True}),
+                ui.Label({"Text": "The DaVinci Resolve integration is in beta. We're still building it, so some parts may change over time. Use Settings -> Give feedback to tell us what you need.", "WordWrap": True}),
                 ui.Button({"ID": "dismissBetaNotice", "Text": "Continue"}),
             ]),
             ui.VGroup({"ID": "settingsPanel", "Hidden": True, "Spacing": 4}, [
-                ui.Label({"Text": "Settings", "Weight": 0.2}),
                 ui.Button({"ID": "giveFeedback", "Text": "Give feedback"}),
                 ui.Label({"Text": "Version " + PLUGIN_VERSION}),
                 ui.Button({"ID": "closeSettings", "Text": "Close"}),
             ]),
-            ui.Label({"Text": "Connect your paid CrewCut account. Export a video from Deliver before uploading it here.", "WordWrap": True}),
-            ui.LineEdit({"ID": "apiKey", "Text": state["apiKey"], "PlaceholderText": "CrewCut API key"}),
+            ui.LineEdit({"ID": "apiKey", "Text": state["apiKey"], "PlaceholderText": "CrewCut API key (cc_live_...)"}),
             ui.HGroup({}, [
                 ui.Button({"ID": "link", "Text": "Link / refresh account"}),
                 ui.Label({"ID": "account", "Text": "Not linked", "WordWrap": True}),
             ]),
+            ui.Label({"ID": "storage", "Text": "Storage: —"}),
             ui.Label({"Text": "Recent cuts"}),
             ui.ComboBox({"ID": "cuts", "Editable": False}),
+            ui.HGroup({}, [
+                ui.Button({"ID": "loadMoreCuts", "Text": "Load more cuts", "Hidden": True}),
+                ui.Button({"ID": "openReviewLink", "Text": "Open review link"}),
+                ui.Button({"ID": "deleteCut", "Text": "Delete cut"}),
+            ]),
             ui.Button({"ID": "loadComments", "Text": "Load comments"}),
-            ui.Label({"Text": "Comments"}),
             ui.ComboBox({"ID": "comments", "Editable": False}),
             ui.HGroup({}, [
                 ui.Button({"ID": "jump", "Text": "Jump to comment"}),
-                ui.Button({"ID": "sync", "Text": "Sync timeline markers"}),
+                ui.Button({"ID": "sync", "Text": "Sync markers"}),
+                ui.Button({"ID": "openCommentImage", "Text": "Open image"}),
+                ui.Button({"ID": "deleteComment", "Text": "Delete comment"}),
             ]),
-            ui.Label({"Text": "Exported video path (.mp4 or .mov)"}),
-            ui.LineEdit({"ID": "filePath", "PlaceholderText": "Paste the full path to your Resolve export"}),
+            ui.HGroup({}, [
+                ui.LineEdit({"ID": "replyText", "PlaceholderText": "Reply to selected comment..."}),
+                ui.Button({"ID": "replySend", "Text": "Reply"}),
+            ]),
+            ui.Label({"Text": "Upload exported video (.mp4, .mov, .mkv, .webm, .avi)"}),
+            ui.LineEdit({"ID": "uploadTitle", "PlaceholderText": "Optional cut title"}),
+            ui.ComboBox({"ID": "folders", "Editable": False}),
+            ui.HGroup({}, [
+                ui.CheckBox({"ID": "instantPlayback", "Text": "Instant playback", "Checked": True}),
+                ui.CheckBox({"ID": "allowDownload", "Text": "Allow client downloads", "Checked": False}),
+            ]),
+            ui.LineEdit({"ID": "filePath", "PlaceholderText": "Full path to your Resolve export"}),
             ui.Button({"ID": "upload", "Text": "Upload export to CrewCut"}),
+            ui.Label({"Text": "Companion project files (uses selected folder above)"}),
+            ui.HGroup({}, [
+                ui.Button({"ID": "loadFiles", "Text": "List files"}),
+                ui.ComboBox({"ID": "files", "Editable": False}),
+                ui.Button({"ID": "openFile", "Text": "Open file"}),
+            ]),
+            ui.HGroup({}, [
+                ui.LineEdit({"ID": "companionPath", "PlaceholderText": "Full path to project file"}),
+                ui.Button({"ID": "uploadFile", "Text": "Upload file"}),
+            ]),
             ui.Label({"ID": "status", "Text": "Ready", "WordWrap": True}),
             ui.Button({"ID": "workerSignal", "Text": "", "Hidden": True}),
         ])],
@@ -351,15 +628,66 @@ def _run_workflow():
     def set_status(text):
         win.Find("status").Text = str(text)
 
-    def set_cuts(videos):
-        state["cuts"] = list(videos or [])
+    def set_busy(is_busy):
+        state["busy"] = is_busy
+        for button_id in action_button_ids:
+            win.Find(button_id).Enabled = not is_busy
+
+    def set_folders(folders):
+        state["folders"] = list(folders or [])
+        by_id = {f.get("id"): f for f in state["folders"] if f.get("id")}
+        combo = win.Find("folders")
+        combo.Clear()
+        combo.AddItem("All Videos (Root)")
+        ordered = sorted(
+            ((f, _folder_path_label(f, by_id)) for f in state["folders"]),
+            key=lambda pair: pair[1].lower(),
+        )
+        state["folders"] = [pair[0] for pair in ordered]
+        for _folder, label in ordered:
+            combo.AddItem(label)
+        combo.CurrentIndex = 0
+
+    def selected_folder_id():
+        idx = int(win.Find("folders").CurrentIndex)
+        if idx <= 0 or idx - 1 >= len(state["folders"]):
+            return None
+        return state["folders"][idx - 1].get("id")
+
+    def render_cuts():
         combo = win.Find("cuts")
         combo.Clear()
         for video in state["cuts"]:
             title = str(video.get("title") or "Untitled cut")
             status = str(video.get("status") or "")
-            combo.AddItem(title + (" — " + status if status else ""))
+            pct = state["encodingProgress"].get(video.get("id"))
+            if status == "processing" and pct is not None:
+                status = "processing %d%%" % int(round(pct))
+            link_status = video.get("reviewLinkStatus")
+            extra = " · link " + link_status if link_status in ("disabled", "expired") else ""
+            combo.AddItem(title + (" — " + status if status else "") + extra)
         if state["cuts"]:
+            combo.CurrentIndex = 0
+        win.Find("loadMoreCuts").Hidden = not state["hasMoreVideos"]
+
+    def render_comments():
+        combo = win.Find("comments")
+        combo.Clear()
+        for comment in state["comments"]:
+            raw_tc = comment.get("timecodeSeconds")
+            tc_label = "General" if raw_tc is None or raw_tc == "" else _display_time(max(0.0, float(raw_tc)))
+            author = str(comment.get("author") or "Client")
+            prefix = "↳ " if comment.get("isReply") else ""
+            tags = []
+            if comment.get("voiceNoteUrl"):
+                tags.append("[Voice]")
+            imgs = comment.get("imageUrls") or []
+            if imgs:
+                tags.append("[%d %s]" % (len(imgs), "image" if len(imgs) == 1 else "images"))
+            body = str(comment.get("text") or "").replace("\n", " ")
+            tag_text = (" " + " ".join(tags)) if tags else ""
+            combo.AddItem("%s%s · %s%s · %s" % (prefix, tc_label, author, tag_text, body[:96]))
+        if state["comments"]:
             combo.CurrentIndex = 0
 
     def selected_cut():
@@ -368,6 +696,12 @@ def _run_workflow():
             raise CrewCutError("Choose a cut first.")
         return state["cuts"][index]
 
+    def selected_comment():
+        index = int(win.Find("comments").CurrentIndex)
+        if index < 0 or index >= len(state["comments"]):
+            raise CrewCutError("Load comments and select one first.")
+        return state["comments"][index]
+
     def start_worker(work):
         if state["busy"]:
             return
@@ -375,9 +709,7 @@ def _run_workflow():
         if not api_key:
             set_status("Paste the CrewCut API key from Account, then link it.")
             return
-        state["busy"] = True
-        for button_id in ("link", "loadComments", "upload"):
-            win.Find(button_id).Enabled = False
+        set_busy(True)
 
         def post_event(kind, value):
             events.put((kind, value))
@@ -395,6 +727,32 @@ def _run_workflow():
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def apply_context(value, append=False):
+        user = value.get("user") or {}
+        if value.get("apiKey"):
+            state["apiKey"] = value["apiKey"]
+        used = int(user.get("storageUsedBytes") or 0)
+        limit = int(user.get("storageLimitBytes") or 0)
+        state["remainingBytes"] = max(0, limit - used) if limit > 0 else None
+        win.Find("storage").Text = "Storage: %s / %s (%s free)" % (
+            _format_bytes(used), _format_bytes(limit), _format_bytes(max(0, limit - used))
+        )
+        if append:
+            seen = {v.get("id") for v in state["cuts"]}
+            for video in value.get("videos") or []:
+                if video.get("id") not in seen:
+                    state["cuts"].append(video)
+        else:
+            state["cuts"] = list(value.get("videos") or [])
+            set_folders(value.get("folders") or [])
+        state["hasMoreVideos"] = bool(value.get("hasMoreVideos"))
+        state["nextOffset"] = value.get("nextOffset")
+        if value.get("progress"):
+            state["encodingProgress"].update(value["progress"])
+        render_cuts()
+        plan = str(user.get("plan") or "").title()
+        win.Find("account").Text = str(user.get("name") or user.get("email") or "Linked") + (" · " + plan if plan else "")
+
     def on_worker_signal(_event):
         while True:
             try:
@@ -403,48 +761,137 @@ def _run_workflow():
                 break
             if kind == "status":
                 set_status(value)
-            elif kind == "error":
+                continue
+            if kind == "error":
                 set_status(value)
-            elif kind == "done":
-                if isinstance(value, dict) and value.get("kind") == "context":
-                    user = value.get("user") or {}
-                    set_cuts(value.get("videos") or [])
-                    plan = str(user.get("plan") or "").title()
-                    win.Find("account").Text = str(user.get("email") or "Linked") + (" · " + plan if plan else "")
+                set_busy(False)
+                continue
+            if isinstance(value, dict):
+                vkind = value.get("kind")
+                if vkind == "context":
+                    apply_context(value, append=False)
                     set_status("Account linked. Select a cut to load its comments.")
-                elif isinstance(value, dict) and value.get("kind") == "comments":
-                    state["comments"] = list(value.get("comments") or [])
-                    combo = win.Find("comments")
-                    combo.Clear()
-                    for comment in state["comments"]:
-                        seconds = max(0.0, float(comment.get("timecodeSeconds") or 0))
-                        author = str(comment.get("author") or "Client")
-                        body = str(comment.get("text") or "").replace("\n", " ")
-                        combo.AddItem("%s · %s · %s" % (_display_time(seconds), author, body[:96]))
-                    if state["comments"]:
-                        combo.CurrentIndex = 0
+                elif vkind == "more-cuts":
+                    apply_context(value, append=True)
+                    set_status("Loaded %d cuts." % len(state["cuts"]))
+                elif vkind == "comments":
+                    state["comments"] = _group_comments(value.get("comments") or [])
+                    render_comments()
                     set_status("Loaded %d comments." % len(state["comments"]))
-                elif isinstance(value, dict) and value.get("kind") == "upload":
+                elif vkind == "upload":
                     review_url = value.get("reviewUrl") or ""
                     set_status("Upload complete: " + review_url if review_url else "Upload complete.")
+                elif vkind == "review-link":
+                    url = _migrate_app_url(value.get("reviewUrl") or "")
+                    if url:
+                        webbrowser.open(url, new=2)
+                        set_status("Opened " + url)
+                elif vkind == "deleted-cut":
+                    state["cuts"] = [c for c in state["cuts"] if c.get("id") != value.get("videoId")]
+                    render_cuts()
+                    set_status("Cut deleted.")
+                elif vkind == "files":
+                    state["files"] = list(value.get("files") or [])
+                    combo = win.Find("files")
+                    combo.Clear()
+                    for item in state["files"]:
+                        combo.AddItem("%s (%s)" % (item.get("name") or "file", _format_bytes(item.get("size_bytes") or 0)))
+                    if state["files"]:
+                        combo.CurrentIndex = 0
+                    set_status("Loaded %d project files." % len(state["files"]))
+                elif vkind == "open-file":
+                    url = value.get("downloadUrl") or ""
+                    if url:
+                        webbrowser.open(url, new=2)
+                        set_status("Opened project file download.")
                 else:
-                    set_status(str(value))
-                state["busy"] = False
-                for button_id in ("link", "loadComments", "upload"):
-                    win.Find(button_id).Enabled = True
+                    set_status(str(value.get("message") or value))
+            else:
+                set_status(str(value))
+            set_busy(False)
+
+    def fetch_context(api_key, offset=0):
+        data = call_nle(api_key, {"action": "get-context", "limit": 50, "offset": offset})
+        videos = data.get("recentVideos") or []
+        processing_ids = [v["id"] for v in videos if v.get("status") == "processing" and v.get("id")]
+        progress = {}
+        if processing_ids:
+            try:
+                progress = call_encoding_progress(api_key, processing_ids[:100]).get("progress") or {}
+            except Exception:
+                progress = {}
+        return {
+            "user": data.get("user") or {},
+            "folders": data.get("folders") or [],
+            "videos": videos,
+            "hasMoreVideos": bool(data.get("hasMoreVideos")),
+            "nextOffset": data.get("nextOffset"),
+            "progress": progress,
+        }
 
     def link_account(_event):
-        def work(api_key, post_event):
-            data = call_nle(api_key, {"action": "get-context"})
-            save_config(api_key, state["betaNoticeSeen"])
-            user = data.get("user") or {}
-            return {"kind": "context", "user": user, "videos": data.get("recentVideos") or []}
+        def work(api_key, _post):
+            ctx = fetch_context(api_key, 0)
+            save_config(api_key)
+            ctx["kind"] = "context"
+            ctx["apiKey"] = api_key
+            return ctx
+        start_worker(work)
+
+    def load_more_cuts(_event):
+        offset = state.get("nextOffset")
+        if offset is None:
+            return
+        start_worker(lambda api_key, _post: dict(fetch_context(api_key, offset), kind="more-cuts"))
+
+    def open_review_link(_event):
+        try:
+            cut = selected_cut()
+        except CrewCutError as exc:
+            set_status(str(exc))
+            return
+        link_status = cut.get("reviewLinkStatus")
+        if link_status == "disabled":
+            set_status("This review link is disabled. Re-enable it on the CrewCut web app.")
+            return
+        if link_status == "expired":
+            set_status("This review link has expired.")
+            return
+        existing = _migrate_app_url(cut.get("reviewUrl") or "")
+        if existing:
+            webbrowser.open(existing, new=2)
+            set_status("Opened " + existing)
+            return
+        video_id = cut.get("id")
+        start_worker(lambda api_key, _post: {
+            "kind": "review-link",
+            "reviewUrl": call_nle(api_key, {"action": "get-or-create-review-link", "videoId": video_id}).get("reviewUrl") or "",
+        })
+
+    def delete_cut(_event):
+        try:
+            cut = selected_cut()
+        except CrewCutError as exc:
+            set_status(str(exc))
+            return
+        if not state["armedDeleteCut"]:
+            state["armedDeleteCut"] = True
+            win.Find("deleteCut").Text = "Confirm delete"
+            set_status("Click 'Confirm delete' again to permanently delete '%s'." % (cut.get("title") or "cut"))
+            return
+        state["armedDeleteCut"] = False
+        win.Find("deleteCut").Text = "Delete cut"
+        video_id = cut.get("id")
+
+        def work(api_key, _post):
+            call_video_delete(api_key, video_id)
+            return {"kind": "deleted-cut", "videoId": video_id}
         start_worker(work)
 
     def dismiss_beta_notice(_event):
         state["betaNoticeSeen"] = True
         try:
-            save_config(state["apiKey"], True)
+            save_config(None, True)
         except OSError:
             set_status("Could not save this preference; the beta notice may show again next time.")
         win.Find("betaNotice").Hidden = True
@@ -477,14 +924,69 @@ def _run_workflow():
             "comments": call_nle(api_key, {"action": "get-comments", "videoId": video_id}).get("comments") or [],
         })
 
-    def jump_to_comment(_event):
-        index = int(win.Find("comments").CurrentIndex)
-        if index < 0 or index >= len(state["comments"]):
-            set_status("Load comments and select one first.")
-            return
+    def send_reply(_event):
         try:
-            timeline = _active_timeline(resolve)
-            target = seek_comment(timeline, state["comments"][index])
+            comment = selected_comment()
+        except CrewCutError as exc:
+            set_status(str(exc))
+            return
+        text = str(win.Find("replyText").Text or "").strip()
+        if not text:
+            set_status("Type a reply first.")
+            return
+        win.Find("replyText").Text = ""
+        video_id = selected_cut().get("id")
+        parent_id = comment.get("parentId") or comment.get("id")
+
+        def work(api_key, _post):
+            call_nle(api_key, {"action": "reply-comment", "commentId": parent_id, "replyText": text})
+            return {
+                "kind": "comments",
+                "comments": call_nle(api_key, {"action": "get-comments", "videoId": video_id}).get("comments") or [],
+            }
+        start_worker(work)
+
+    def delete_comment(_event):
+        try:
+            comment = selected_comment()
+        except CrewCutError as exc:
+            set_status(str(exc))
+            return
+        if not state["armedDeleteComment"]:
+            state["armedDeleteComment"] = True
+            win.Find("deleteComment").Text = "Confirm"
+            set_status("Click 'Confirm' again to delete the selected comment.")
+            return
+        state["armedDeleteComment"] = False
+        win.Find("deleteComment").Text = "Delete comment"
+        comment_id = comment.get("id")
+        video_id = selected_cut().get("id")
+
+        def work(api_key, _post):
+            call_nle(api_key, {"action": "delete-comment", "commentId": comment_id})
+            return {
+                "kind": "comments",
+                "comments": call_nle(api_key, {"action": "get-comments", "videoId": video_id}).get("comments") or [],
+            }
+        start_worker(work)
+
+    def open_comment_image(_event):
+        try:
+            comment = selected_comment()
+        except CrewCutError as exc:
+            set_status(str(exc))
+            return
+        urls = comment.get("imageUrls") or []
+        if not urls:
+            set_status("No images attached to the selected comment.")
+            return
+        webbrowser.open(urls[0], new=2)
+        set_status("Opened attached image (%d total)." % len(urls))
+
+    def jump_to_comment(_event):
+        try:
+            comment = selected_comment()
+            target = seek_comment(_active_timeline(resolve), comment)
             set_status("Playhead moved to " + target + ".")
         except Exception as exc:
             set_status(str(exc))
@@ -494,21 +996,80 @@ def _run_workflow():
             set_status("Load comments before syncing markers.")
             return
         try:
-            added, skipped = sync_markers(_active_timeline(resolve), state["comments"])
-            set_status("Added %d markers; skipped %d already synced." % (added, skipped))
+            added, skipped, failed, skipped_general = sync_markers(_active_timeline(resolve), state["comments"])
+            msg = "Added %d markers; skipped %d already synced" % (added, skipped)
+            if skipped_general:
+                msg += "; %d general skipped" % skipped_general
+            if failed:
+                msg += "; %d failed (same frame?)" % failed
+            set_status(msg + ".")
         except Exception as exc:
             set_status(str(exc))
 
     def upload_video(_event):
         path = str(win.Find("filePath").Text or "").strip()
         if not path:
-            set_status("Paste the full path to an exported .mp4 or .mov file.")
+            set_status("Paste the full path to an exported video file.")
             return
+        custom_title = str(win.Find("uploadTitle").Text or "").strip() or None
+        folder_id = selected_folder_id()
+        instant_pb = bool(win.Find("instantPlayback").Checked)
+        allow_dl = bool(win.Find("allowDownload").Checked)
 
         def work(api_key, post_event):
-            result = upload_export(api_key, path, lambda percent: post_event("status", "Uploading %d%%" % percent))
+            result = upload_export(
+                api_key,
+                path,
+                lambda percent: post_event("status", "Uploading %d%%" % percent),
+                title=custom_title,
+                folder_id=folder_id,
+                instant_playback=instant_pb,
+                allow_download=allow_dl,
+                remaining_bytes=state["remainingBytes"],
+            )
             result["kind"] = "upload"
             return result
+        start_worker(work)
+
+    def load_files(_event):
+        folder_id = selected_folder_id()
+        if not folder_id:
+            set_status("Select a folder in the upload dropdown first.")
+            return
+        project_id = _root_project_id(folder_id, state["folders"])
+        start_worker(lambda api_key, _post: {
+            "kind": "files",
+            "files": call_list_files(api_key, project_id, folder_id).get("files") or [],
+        })
+
+    def open_file(_event):
+        index = int(win.Find("files").CurrentIndex)
+        if index < 0 or index >= len(state["files"]):
+            set_status("List and select a project file first.")
+            return
+        file_id = state["files"][index].get("id")
+        start_worker(lambda api_key, _post: {
+            "kind": "open-file",
+            "downloadUrl": call_file_download_url(api_key, file_id).get("downloadUrl") or "",
+        })
+
+    def upload_file(_event):
+        folder_id = selected_folder_id()
+        if not folder_id:
+            set_status("Select a folder in the upload dropdown first.")
+            return
+        path = str(win.Find("companionPath").Text or "").strip()
+        if not path:
+            set_status("Paste the full path to a companion project file.")
+            return
+        project_id = _root_project_id(folder_id, state["folders"])
+
+        def work(api_key, _post):
+            upload_project_file(api_key, project_id, path, folder_id, state["remainingBytes"])
+            return {
+                "kind": "files",
+                "files": call_list_files(api_key, project_id, folder_id).get("files") or [],
+            }
         start_worker(work)
 
     def close_window(_event):
@@ -520,10 +1081,19 @@ def _run_workflow():
     win.On.giveFeedback.Clicked = open_feedback
     win.On.closeSettings.Clicked = lambda _event: setattr(win.Find("settingsPanel"), "Hidden", True)
     win.On.link.Clicked = link_account
+    win.On.loadMoreCuts.Clicked = load_more_cuts
+    win.On.openReviewLink.Clicked = open_review_link
+    win.On.deleteCut.Clicked = delete_cut
     win.On.loadComments.Clicked = load_comments
+    win.On.replySend.Clicked = send_reply
+    win.On.deleteComment.Clicked = delete_comment
+    win.On.openCommentImage.Clicked = open_comment_image
     win.On.jump.Clicked = jump_to_comment
     win.On.sync.Clicked = sync_timeline_markers
     win.On.upload.Clicked = upload_video
+    win.On.loadFiles.Clicked = load_files
+    win.On.openFile.Clicked = open_file
+    win.On.uploadFile.Clicked = upload_file
     win.On.CrewCutWindow.Close = close_window
     win.Show()
     dispatcher.RunLoop()

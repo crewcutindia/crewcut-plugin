@@ -109,7 +109,9 @@
         sizeBytes: sizeBytes,
         folderId: opts.folderId || null,
         instantPlayback: Boolean(opts.instantPlayback),
+        allowDownload: Boolean(opts.allowDownload),
         estimatedDurationSeconds: opts.estimatedDurationSeconds || 0,
+        originalMetadata: opts.originalMetadata || null,
       });
 
       if (cancelled) {

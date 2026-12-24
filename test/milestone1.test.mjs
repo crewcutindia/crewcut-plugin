@@ -13,7 +13,6 @@ const {
   formatBytes,
   formatPlanName,
   formatTimecode,
-  maskApiKey,
   validateApiKeyFormat,
 } = require('../client/lib/format.js');
 const { createApiClient, CrewCutApiError } = require('../client/lib/api.js');
@@ -34,7 +33,6 @@ test('format helpers match CrewCut binary GiB and timecode specs', () => {
   assert.equal(validateApiKeyFormat('cc_live_0123456789abcdef0123456789abcdef'), true);
   assert.equal(validateApiKeyFormat('sk_live_0123456789abcdef'), false);
   assert.equal(validateApiKeyFormat('cc_live_short'), false);
-  assert.equal(maskApiKey('cc_live_0123456789abcdef0123456789abcdef'), 'cc_live_0123456...');
 
   assert.equal(computeQuotaStats(50 * BYTES_PER_GB, 100 * BYTES_PER_GB).status, 'normal');
   assert.equal(computeQuotaStats(80 * BYTES_PER_GB, 100 * BYTES_PER_GB).status, 'warning');

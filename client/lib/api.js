@@ -37,10 +37,11 @@
     var opts = options || {};
     var baseUrl = Format.normalizeBaseUrl(opts.apiBaseUrl, DEFAULT_API_BASE_URL);
     var trimmedKey = String(opts.apiKey || '').trim();
-    var fetchImpl = opts.fetchImpl || globalThis.fetch;
+    var fetchImpl = opts.fetchImpl || root.fetch;
     var timeoutMs = opts.timeoutMs || 15000;
 
-    async function postFunction(fnName, payload) {
+    async function callFunction(fnName, optsArg) {
+      var o = optsArg || {};
       if (!trimmedKey) {
         throw new CrewCutApiError('CrewCut API key is required.', {
           status: 401,
@@ -56,18 +57,21 @@
       var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
 
+      var headers = { 'x-crewcut-api-key': trimmedKey };
+      var fetchInit = {
+        method: o.method || 'POST',
+        headers: headers,
+        signal: controller ? controller.signal : undefined,
+      };
+      if (fetchInit.method !== 'GET') {
+        headers['Content-Type'] = 'application/json';
+        fetchInit.body = JSON.stringify(o.body || {});
+      }
+
       var res;
       var data = null;
       try {
-        res = await fetchImpl(baseUrl + '/' + fnName, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-crewcut-api-key': trimmedKey,
-          },
-          body: JSON.stringify(payload || {}),
-          signal: controller ? controller.signal : undefined,
-        });
+        res = await fetchImpl(baseUrl + '/' + fnName + (o.query || ''), fetchInit);
         data = await res.json().catch(function () { return null; });
       } catch (err) {
         if (err && err.name === 'AbortError') {
@@ -120,9 +124,17 @@
       return data;
     }
 
+    function postFunction(fnName, payload) {
+      return callFunction(fnName, { method: 'POST', body: payload });
+    }
+
     return {
-      getContext: function () {
-        return postFunction('nle-plugin', { action: 'get-context' });
+      getContext: function (params) {
+        var p = params || {};
+        var payload = { action: 'get-context' };
+        if (p.limit !== undefined) payload.limit = p.limit;
+        if (p.offset !== undefined) payload.offset = p.offset;
+        return postFunction('nle-plugin', payload);
       },
       getOrCreateReviewLink: function (videoId) {
         return postFunction('nle-plugin', { action: 'get-or-create-review-link', videoId: videoId });
@@ -135,6 +147,57 @@
           reviewToken: p.reviewToken,
         });
       },
+      replyComment: function (params) {
+        var p = params || {};
+        return postFunction('nle-plugin', {
+          action: 'reply-comment',
+          commentId: p.commentId,
+          replyText: p.replyText,
+        });
+      },
+      deleteComment: function (commentId) {
+        return postFunction('nle-plugin', {
+          action: 'delete-comment',
+          commentId: commentId,
+        });
+      },
+      deleteVideo: function (videoId) {
+        return postFunction('video-delete', { videoId: videoId });
+      },
+      getEncodingProgress: function (videoIds) {
+        return postFunction('video-encoding-progress', { videoIds: videoIds });
+      },
+      listFiles: function (params) {
+        var p = params || {};
+        var qs = '?action=list&projectId=' + encodeURIComponent(String(p.projectId || ''));
+        if (p.folderId) qs += '&folderId=' + encodeURIComponent(String(p.folderId));
+        return callFunction('file-storage', { method: 'GET', query: qs });
+      },
+      getFileDownloadUrl: function (fileId) {
+        var qs = '?action=signed-url&json=true&fileId=' + encodeURIComponent(String(fileId || ''));
+        return callFunction('file-storage', { method: 'GET', query: qs });
+      },
+      signProjectFileUpload: function (params) {
+        var p = params || {};
+        return callFunction('file-storage', {
+          method: 'POST',
+          query: '?action=upload-sign',
+          body: {
+            projectId: String(p.projectId || ''),
+            folderId: p.folderId || null,
+            filename: String(p.filename || 'untitled_asset'),
+            sizeBytes: Number(p.sizeBytes || 0),
+            contentType: String(p.contentType || 'application/octet-stream'),
+          },
+        });
+      },
+      completeProjectFileUpload: function (uploadToken) {
+        return callFunction('file-storage', {
+          method: 'POST',
+          query: '?action=upload-complete',
+          body: { uploadToken: String(uploadToken || '') },
+        });
+      },
       markUploaded: function (params) {
         var p = params || {};
         return postFunction('nle-plugin', {
@@ -145,14 +208,16 @@
       },
       signUpload: function (params) {
         var p = params || {};
-        return postFunction('upload-sign', {
+        var payload = {
           title: String(p.title || 'Untitled Cut'),
           sizeBytes: Number(p.sizeBytes || 0),
           folderId: p.folderId || null,
-          isPremium: false,
           instantPlayback: Boolean(p.instantPlayback),
+          allowDownload: Boolean(p.allowDownload),
           estimatedDurationSeconds: Math.max(0, Math.round(Number(p.estimatedDurationSeconds) || 0)),
-        });
+        };
+        if (p.originalMetadata) payload.originalMetadata = p.originalMetadata;
+        return postFunction('upload-sign', payload);
       },
     };
   }

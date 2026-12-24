@@ -54,13 +54,6 @@
     return /^cc_live_[a-fA-F0-9]{16,}$/.test(rawKey.trim());
   }
 
-  function maskApiKey(rawKey) {
-    if (typeof rawKey !== 'string') return '';
-    var trimmed = rawKey.trim();
-    if (trimmed.length <= 15) return trimmed;
-    return trimmed.slice(0, 15) + '...';
-  }
-
   function computeQuotaStats(usedBytes, limitBytes) {
     var used = Math.max(0, Number(usedBytes) || 0);
     var limit = Math.max(0, Number(limitBytes) || 0);
@@ -88,7 +81,6 @@
     timeAgo: timeAgo,
     formatPlanName: formatPlanName,
     validateApiKeyFormat: validateApiKeyFormat,
-    maskApiKey: maskApiKey,
     computeQuotaStats: computeQuotaStats,
     normalizeBaseUrl: normalizeBaseUrl,
   };

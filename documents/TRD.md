@@ -189,7 +189,8 @@ Request:
   "title": "Brand Film v3",
   "sizeBytes": 104857600,
   "folderId": "uuid-or-null",
-  "isPremium": false,
+  "allowDownload": false,
+  "instantPlayback": true,
   "estimatedDurationSeconds": 94
 }
 ```
@@ -201,9 +202,9 @@ Response (`200`):
   "uploadUrl": "https://video.bunnycdn.com/tusupload",
   "tusEndpoint": "https://video.bunnycdn.com/tusupload",
   "reviewToken": "XyZ987654",
-  "reviewUrl": "https://beta.crewcut.in/review/XyZ987654",
-  "encodingTier": "standard",
-  "fallbackNotice": null,
+  "reviewUrl": "https://app.crewcut.in/review/XyZ987654",
+  "instantPlayback": true,
+  "allowDownload": false,
   "authHeaders": {
     "LibraryId": "799214",
     "VideoId": "bunny-guid",

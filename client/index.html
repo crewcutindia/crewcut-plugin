@@ -287,6 +287,14 @@
                       <span class="field-hint">Stream compatible uploads right away while background encoding completes.</span>
                     </div>
 
+                    <div class="field">
+                      <label for="upload-allow-download" class="checkbox-label">
+                        <input type="checkbox" id="upload-allow-download" class="checkbox-input" />
+                        <span class="checkbox-text">Allow client downloads</span>
+                      </label>
+                      <span class="field-hint">Let reviewers download the original uploaded file from the review link.</span>
+                    </div>
+
                     <div id="upload-error" class="alert-box alert-error" role="alert" hidden></div>
 
                     <button type="button" id="btn-start-upload" class="btn btn-primary btn-full">
@@ -323,6 +331,20 @@
                       </div>
                     </div>
                   </div>
+
+                  <div id="project-files-card" class="surface-card compact-card">
+                    <div class="row-between">
+                      <h2 class="section-title">Project files</h2>
+                      <div class="inline-actions">
+                        <button type="button" id="btn-refresh-files" class="btn btn-ghost-sm">Refresh</button>
+                        <button type="button" id="btn-upload-project-file" class="btn btn-ghost-sm">Upload file</button>
+                      </div>
+                    </div>
+                    <div id="project-files-list" class="project-files-list">
+                      <div class="field-hint">Select a CrewCut folder above to manage companion project files.</div>
+                    </div>
+                    <div id="project-files-error" class="alert-box alert-error" role="alert" hidden></div>
+                  </div>
                 </div>
               </div>
 
@@ -345,14 +367,24 @@
                       <select id="feedback-cut-select" class="select-input">
                         <option value="">No uploaded cuts yet</option>
                       </select>
+                      <button type="button" id="btn-load-more-cuts" class="btn btn-ghost-sm" hidden>Load more cuts</button>
                     </div>
 
                     <div class="cut-actions">
                       <button type="button" id="btn-feedback-copy" class="btn btn-ghost-sm">Copy Link</button>
                       <button type="button" id="btn-feedback-open" class="btn btn-ghost-sm">Open</button>
+                      <button type="button" id="btn-feedback-delete" class="btn btn-ghost-sm btn-danger-ghost">Delete</button>
                       <button type="button" id="btn-sync-markers" class="btn btn-secondary btn-sync">
                         Sync Markers
                       </button>
+                    </div>
+
+                    <div id="feedback-delete-confirm" class="inline-confirm-bar" hidden>
+                      <span class="muted-copy">Delete this cut permanently?</span>
+                      <div class="inline-actions">
+                        <button type="button" id="btn-feedback-delete-cancel" class="btn btn-ghost-sm">Cancel</button>
+                        <button type="button" id="btn-feedback-delete-confirm" class="btn btn-ghost-sm btn-danger-ghost">Confirm</button>
+                      </div>
                     </div>
 
                     <div id="sync-status-line" class="source-meta mono" hidden></div>
@@ -383,7 +415,7 @@
           aria-controls="status-details"
           title="Show version and update details"
         >
-          v1.0.6
+          v1.0.8
         </button>
         <span id="runtime-status" class="footer-status" role="status" aria-live="polite">Ready</span>
       </footer>

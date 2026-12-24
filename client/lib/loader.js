@@ -111,7 +111,7 @@
   }
 
   function verifySha256(content, expectedHex, nodeReq) {
-    if (!expectedHex) return true;
+    if (!expectedHex) return false;
     try {
       var crypto = nodeReq('crypto');
       var actual = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
@@ -121,21 +121,29 @@
     }
   }
 
-  function writeAtomic(fs, filePath, content) {
-    if (typeof fs.renameSync === 'function') {
-      var tmpPath = filePath + '.tmp';
-      try {
-        fs.writeFileSync(tmpPath, content, 'utf8');
-        fs.renameSync(tmpPath, filePath);
-      } catch (err) {
-        if (typeof fs.unlinkSync === 'function') {
-          try { fs.unlinkSync(tmpPath); } catch (_) {}
-        }
-        throw err;
-      }
+  function writeFilesAtomic(fs, entries) {
+    if (typeof fs.renameSync !== 'function') {
+      entries.forEach(function (entry) { fs.writeFileSync(entry.path, entry.content, 'utf8'); });
       return;
     }
-    fs.writeFileSync(filePath, content, 'utf8');
+    var staged = [];
+    try {
+      entries.forEach(function (entry) {
+        var tmpPath = entry.path + '.tmp';
+        fs.writeFileSync(tmpPath, entry.content, 'utf8');
+        staged.push({ tmpPath: tmpPath, path: entry.path });
+      });
+      staged.forEach(function (entry) {
+        fs.renameSync(entry.tmpPath, entry.path);
+      });
+    } catch (err) {
+      if (typeof fs.unlinkSync === 'function') {
+        staged.forEach(function (entry) {
+          try { fs.unlinkSync(entry.tmpPath); } catch (_) {}
+        });
+      }
+      throw err;
+    }
   }
 
   function showUpdateToast(messageText, actionLabel, onAction) {
@@ -230,9 +238,11 @@
       }
 
       var clientDir = path.join(extRoot, 'client');
-      writeAtomic(fs, path.join(clientDir, 'app.js'), newJs);
-      writeAtomic(fs, path.join(clientDir, 'styles.css'), newCss);
-      writeAtomic(fs, path.join(clientDir, 'version.json'), JSON.stringify(remoteMeta, null, 2));
+      writeFilesAtomic(fs, [
+        { path: path.join(clientDir, 'app.js'), content: newJs },
+        { path: path.join(clientDir, 'styles.css'), content: newCss },
+        { path: path.join(clientDir, 'version.json'), content: JSON.stringify(remoteMeta, null, 2) },
+      ]);
 
       setStatus({
         state: 'updated',
@@ -244,8 +254,13 @@
       showUpdateToast('CrewCut updated to v' + remoteMeta.version, 'Click to reload', function () {
         window.location.reload();
       });
-    } catch (_) {
-      setStatus({ state: 'offline', message: 'Offline · local v' + statusState.version });
+    } catch (err) {
+      var code = err && err.code;
+      if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+        setStatus({ state: 'error', message: 'Update failed (read-only)' });
+      } else {
+        setStatus({ state: 'offline', message: 'Offline · local v' + statusState.version });
+      }
     }
   }
 

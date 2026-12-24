@@ -221,7 +221,7 @@ test('OTA updater applies newer valid update atomically, avoids loops, checks sh
 
   // 3. Rejects mismatched SHA-256 without overwriting local files
   const badHash = Object.assign({}, metadata, {
-    version: '1.0.6',
+    version: '9.9.9',
     sha256: { 'app.js': '0'.repeat(64), 'styles.css': sha256(css) },
   });
   const s2 = createUpdaterSandbox({ remoteMeta: badHash, localVersion: metadata.version, appText: app, cssText: css });

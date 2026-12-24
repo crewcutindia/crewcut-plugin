@@ -240,78 +240,100 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
     throw new Error("Wait for After Effects Render Queue to finish its active render first.");
   }
 
-  for (i = 1; i <= rq.numItems; i++) {
-    existingItem = rq.item(i);
-    /* RQItemStatus.QUEUED = 2 in CC; on older AE the enum may not exist.
-       We read .status numerically and also check .render (CC) or treat any
-       non-done item as pauseable. */
-    var isQueued = false;
-    try {
-      var statusVal = existingItem && existingItem.status;
-      if (typeof RQItemStatus !== "undefined") {
-        isQueued = statusVal === RQItemStatus.QUEUED;
-      } else {
-        /* Fallback enum value if RQItemStatus is unavailable: QUEUED = 3015. */
-        isQueued = (typeof statusVal === "number" && statusVal === 3015);
-      }
-    } catch (eSt) {}
-    if (existingItem && isQueued) {
+  var queuedInAme = false;
+  rqItem = null;
+
+  try {
+    for (i = 1; i <= rq.numItems; i++) {
+      existingItem = rq.item(i);
+      var isQueued = false;
       try {
-        existingItem.render = false;
-        pausedExisting.push(existingItem);
-      } catch (ePause) {}
+        var statusVal = existingItem && existingItem.status;
+        if (typeof RQItemStatus !== "undefined") {
+          isQueued = statusVal === RQItemStatus.QUEUED;
+        } else {
+          /* AE RQItemStatus.QUEUED = 3015. */
+          isQueued = (typeof statusVal === "number" && statusVal === 3015);
+        }
+      } catch (eSt) {}
+      if (existingItem && isQueued) {
+        try {
+          existingItem.render = false;
+          pausedExisting.push(existingItem);
+        } catch (ePause) {}
+      }
     }
-  }
 
-  rqItem = rq.items.add(comp);
-  try {
-    rqItem.applyTemplate("Best Settings");
-  } catch (eBest) {}
-
-  try {
-    if (workAreaOnly) {
-      rqItem.timeSpanStart = comp.workAreaStart;
-      rqItem.timeSpanDuration = comp.workAreaDuration;
-    } else {
-      rqItem.timeSpanStart = 0;
-      rqItem.timeSpanDuration = comp.duration;
-    }
-  } catch (eSpan) {}
-
-  om = rqItem.outputModule(1);
-  /* om.templates may be null/undefined on older AE (CS6, CC2014) */
-  var omTemplateList;
-  try {
-    omTemplateList = om.templates;
-  } catch (eOmT) {}
-  picked = __ccAeftPickOutputTemplate(omTemplateList || []);
-  targetPath = __ccAeftSwapExt(outputPath, picked.ext);
-  outFile = new File(targetPath);
-  if (outFile.parent && !outFile.parent.exists) {
-    outFile.parent.create();
-  }
-
-  if (picked.template) {
+    rqItem = rq.items.add(comp);
     try {
-      om.applyTemplate(picked.template);
-    } catch (eTmpl) {
-      throw new Error("Could not apply Output Module template '" + picked.template + "'.");
-    }
-  }
-  om.file = outFile;
+      rqItem.applyTemplate("Best Settings");
+    } catch (eBest) {}
 
-  try {
-    rq.render();
-  } finally {
+    try {
+      if (workAreaOnly) {
+        rqItem.timeSpanStart = comp.workAreaStart;
+        rqItem.timeSpanDuration = comp.workAreaDuration;
+      } else {
+        rqItem.timeSpanStart = 0;
+        rqItem.timeSpanDuration = comp.duration;
+      }
+    } catch (eSpan) {}
+
+    om = rqItem.outputModule(1);
+    /* om.templates may be null/undefined on older AE (CS6, CC2014) */
+    var omTemplateList;
+    try {
+      omTemplateList = om.templates;
+    } catch (eOmT) {}
+    picked = __ccAeftPickOutputTemplate(omTemplateList || []);
+    targetPath = __ccAeftSwapExt(outputPath, picked.ext);
+    outFile = new File(targetPath);
+    if (outFile.parent && !outFile.parent.exists) {
+      outFile.parent.create();
+    }
+
+    if (picked.template) {
+      try {
+        om.applyTemplate(picked.template);
+      } catch (eTmpl) {
+        throw new Error("Could not apply Output Module template '" + picked.template + "'.");
+      }
+    }
+    om.file = outFile;
     finalFile = om.file;
-    try {
-      rqItem.remove();
-    } catch (eRm) {}
+
+    /* shortcut: offloads rendering to AME to keep AE responsive; falls back to
+       synchronous rq.render() if AME is unavailable. Add aerender CLI spawn
+       if AME-less hosts need non-blocking exports. */
+    if (typeof rq.queueInAME === "function" && rq.canQueueInAME) {
+      rq.queueInAME(true);
+      queuedInAme = true;
+    } else {
+      rq.render();
+      finalFile = om.file;
+    }
+  } finally {
+    if (rqItem) {
+      try {
+        rqItem.remove();
+      } catch (eRm) {}
+    }
     for (i = 0; i < pausedExisting.length; i++) {
       try {
         pausedExisting[i].render = true;
       } catch (eRestore) {}
     }
+  }
+
+  if (queuedInAme) {
+    return {
+      jobId: "ae-ame-" + String(new Date().getTime()),
+      status: "rendering",
+      mode: "ame",
+      outputPath: finalFile ? finalFile.fsName : outFile.fsName,
+      template: picked.template || "default",
+      usedCustomPreset: Boolean(picked.isCustom)
+    };
   }
 
   if (!finalFile || !finalFile.exists || Number(finalFile.length || 0) <= 0) {
@@ -406,6 +428,7 @@ function __ccAeftSyncMarkers(comments, targetId) {
   var mv;
   var added = 0;
   var skipped = 0;
+  var skippedGeneral = 0;
   var useCompMarkers = __ccAeftHasCompMarkerProperty(comp);
   var mp; /* Property object – comp.markerProperty or layer marker prop */
   var markerLayer;
@@ -460,26 +483,38 @@ function __ccAeftSyncMarkers(comments, targetId) {
         continue;
       }
 
+      if (item.timecodeSeconds === null || typeof item.timecodeSeconds === "undefined" || item.timecodeSeconds === "") {
+        skippedGeneral++;
+        continue;
+      }
+
       t = Number(item.timecodeSeconds);
       if (isNaN(t) || t < 0) {
-        t = 0;
+        skippedGeneral++;
+        continue;
       }
       if (durS > 0 && t > durS) {
         t = durS;
       }
 
+      var hasVoice = Boolean(item.voiceNoteUrl || item.voice_note_url);
       var bodyText = String(item.text || item.body || "");
-      if (item.voiceNoteUrl) {
+      if (hasVoice) {
         bodyText = (bodyText ? bodyText + "\n" : "") + "[Voice Note in Review]";
+      }
+      if (item.imageUrls && item.imageUrls.length > 0) {
+        bodyText = (bodyText ? bodyText + "\n" : "") + "[" + item.imageUrls.length + (item.imageUrls.length === 1 ? " image" : " images") + " attached in Review]";
       }
 
       mv = new MarkerValue(bodyText + "\n[cc:" + id + "]");
       try {
-        mv.chapter = String(item.author || item.authorName || "Client") + (item.voiceNoteUrl ? " [Voice]" : "");
+        mv.chapter = String(item.author || item.authorName || "Client") + (hasVoice ? " [Voice]" : "");
       } catch (eChap) {}
 
+      var placed = false;
       try {
         mp.setValueAtTime(t, mv);
+        placed = true;
       } catch (eSet) {
         /* Some older AE builds throw if the time is exactly comp.duration;
            clamp to one frame before the end and retry. */
@@ -487,14 +522,17 @@ function __ccAeftSyncMarkers(comments, targetId) {
           var fps = Number(comp.frameRate || 24);
           var safet = Math.max(0, t - (1 / fps));
           mp.setValueAtTime(safet, mv);
+          placed = true;
         } catch (eRetry) {}
       }
-      existing[id] = true;
-      added++;
+      if (placed) {
+        existing[id] = true;
+        added++;
+      }
     }
   } finally {
     app.endUndoGroup();
   }
 
-  return { added: added, skipped: skipped };
+  return { added: added, skipped: skipped, skippedGeneral: skippedGeneral };
 }

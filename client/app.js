@@ -4,7 +4,7 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.6';
+  var APP_VERSION = '1.0.8';
   var FEEDBACK_FORM_URL = 'https://tally.so/r/0VQBBB';
   var BETA_NOTICE_STORAGE_KEY = 'crewcut_plugin_beta_notice_seen_v1';
 
@@ -74,6 +74,7 @@
     uploadTitleInput: document.getElementById('upload-title-input'),
     uploadFolderSelect: document.getElementById('upload-folder-select'),
     uploadInstantPlayback: document.getElementById('upload-instant-playback'),
+    uploadAllowDownload: document.getElementById('upload-allow-download'),
     uploadError: document.getElementById('upload-error'),
     btnStartUpload: document.getElementById('btn-start-upload'),
     uploadProgressCard: document.getElementById('upload-progress-card'),
@@ -90,12 +91,21 @@
     btnResultCopy: document.getElementById('btn-result-copy'),
     btnResultOpen: document.getElementById('btn-result-open'),
     btnResultFeedback: document.getElementById('btn-result-feedback'),
+    btnRefreshFiles: document.getElementById('btn-refresh-files'),
+    btnUploadProjectFile: document.getElementById('btn-upload-project-file'),
+    projectFilesList: document.getElementById('project-files-list'),
+    projectFilesError: document.getElementById('project-files-error'),
 
     recentCount: document.getElementById('recent-count'),
     feedbackCutSelect: document.getElementById('feedback-cut-select'),
+    btnLoadMoreCuts: document.getElementById('btn-load-more-cuts'),
     btnRefreshComments: document.getElementById('btn-refresh-comments'),
     btnFeedbackCopy: document.getElementById('btn-feedback-copy'),
     btnFeedbackOpen: document.getElementById('btn-feedback-open'),
+    btnFeedbackDelete: document.getElementById('btn-feedback-delete'),
+    feedbackDeleteConfirm: document.getElementById('feedback-delete-confirm'),
+    btnFeedbackDeleteCancel: document.getElementById('btn-feedback-delete-cancel'),
+    btnFeedbackDeleteConfirm: document.getElementById('btn-feedback-delete-confirm'),
     btnSyncMarkers: document.getElementById('btn-sync-markers'),
     syncStatusLine: document.getElementById('sync-status-line'),
     feedbackError: document.getElementById('feedback-error'),
@@ -126,9 +136,14 @@
   var titleEditedManually = false;
   var quotaRemainingBytes = Infinity;
   var recentVideos = [];
+  var foldersList = [];
+  var hasMoreVideos = false;
+  var nextVideosOffset = null;
+  var encodingProgressMap = {};
   var selectedCutId = '';
   var currentComments = [];
   var syncedCommentIds = new Set();
+  var lastSyncedContextKey = '';
   var lastUploadResult = null;
   var activeTransfer = null;
   var currentActiveAudio = null;
@@ -359,7 +374,37 @@
     el.storageFill.classList.toggle('is-critical', stats.status === 'critical');
   }
 
+  function getFolderPathLabel(folder, byId) {
+    var parts = [folder.name || 'Untitled Folder'];
+    var seen = {};
+    seen[folder.id] = true;
+    var parentId = folder.parent_id;
+    while (parentId && byId[parentId] && !seen[parentId]) {
+      seen[parentId] = true;
+      parts.unshift(byId[parentId].name || 'Folder');
+      parentId = byId[parentId].parent_id;
+    }
+    return parts.join(' / ');
+  }
+
+  function resolveRootProjectId(folderId) {
+    if (!folderId) return '';
+    var byId = {};
+    foldersList.forEach(function (f) { byId[f.id] = f; });
+    var curr = byId[folderId];
+    var seen = {};
+    while (curr && curr.parent_id && byId[curr.parent_id] && !seen[curr.id]) {
+      seen[curr.id] = true;
+      curr = byId[curr.parent_id];
+    }
+    return curr ? curr.id : folderId;
+  }
+
   function renderFolders(folders) {
+    foldersList = Array.isArray(folders) ? folders.slice() : [];
+    var byId = {};
+    foldersList.forEach(function (f) { byId[f.id] = f; });
+
     var prev = el.uploadFolderSelect.value;
     el.uploadFolderSelect.innerHTML = '';
     var rootOpt = document.createElement('option');
@@ -367,15 +412,93 @@
     rootOpt.textContent = 'All Videos (Root)';
     el.uploadFolderSelect.appendChild(rootOpt);
 
-    (folders || []).forEach(function (folder) {
-      var opt = document.createElement('option');
-      opt.value = folder.id;
-      opt.textContent = folder.name;
-      el.uploadFolderSelect.appendChild(opt);
-    });
+    foldersList
+      .map(function (folder) { return { folder: folder, label: getFolderPathLabel(folder, byId) }; })
+      .sort(function (a, b) { return a.label.localeCompare(b.label); })
+      .forEach(function (entry) {
+        var opt = document.createElement('option');
+        opt.value = entry.folder.id;
+        opt.textContent = entry.label;
+        el.uploadFolderSelect.appendChild(opt);
+      });
 
     if (Array.from(el.uploadFolderSelect.options).some(function (o) { return o.value === prev; })) {
       el.uploadFolderSelect.value = prev;
+    }
+    loadProjectFilesForSelectedFolder();
+  }
+
+  function setProjectFilesError(message) {
+    if (!el.projectFilesError) return;
+    if (!message) {
+      el.projectFilesError.hidden = true;
+      el.projectFilesError.textContent = '';
+      return;
+    }
+    el.projectFilesError.hidden = false;
+    el.projectFilesError.textContent = message;
+    announce(message);
+  }
+
+  async function loadProjectFilesForSelectedFolder() {
+    if (!el.projectFilesList) return;
+    setProjectFilesError('');
+    var folderId = el.uploadFolderSelect.value || '';
+    var projectId = resolveRootProjectId(folderId);
+    if (el.btnUploadProjectFile) el.btnUploadProjectFile.disabled = !projectId;
+    if (el.btnRefreshFiles) el.btnRefreshFiles.disabled = !projectId;
+    if (!projectId || !config.apiKey) {
+      el.projectFilesList.innerHTML = '';
+      var hint = document.createElement('div');
+      hint.className = 'field-hint';
+      hint.textContent = 'Select a CrewCut folder above to manage companion project files.';
+      el.projectFilesList.appendChild(hint);
+      return;
+    }
+    try {
+      var res = await makeClient().listFiles({
+        projectId: projectId,
+        folderId: folderId && folderId !== projectId ? folderId : null,
+      });
+      var files = (res && res.files) || [];
+      el.projectFilesList.innerHTML = '';
+      if (files.length === 0) {
+        var empty = document.createElement('div');
+        empty.className = 'field-hint';
+        empty.textContent = 'No project files in this folder yet.';
+        el.projectFilesList.appendChild(empty);
+        return;
+      }
+      files.forEach(function (file) {
+        var row = document.createElement('div');
+        row.className = 'project-file-row';
+        var meta = document.createElement('div');
+        meta.className = 'project-file-meta';
+        var name = document.createElement('span');
+        name.className = 'project-file-name';
+        name.textContent = file.name || 'file';
+        var size = document.createElement('span');
+        size.className = 'mono muted-copy';
+        size.textContent = Format.formatBytes(file.size_bytes || 0);
+        meta.append(name, size);
+        var dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'btn btn-ghost-sm';
+        dlBtn.textContent = 'Open';
+        dlBtn.addEventListener('click', async function () {
+          setProjectFilesError('');
+          try {
+            var signed = await makeClient().getFileDownloadUrl(file.id);
+            if (signed && signed.downloadUrl) Cep.openExternalUrl(signed.downloadUrl);
+          } catch (err) {
+            setProjectFilesError((err && err.message) || 'Could not open file.');
+          }
+        });
+        row.append(meta, dlBtn);
+        el.projectFilesList.appendChild(row);
+      });
+    } catch (err) {
+      setProjectFilesError((err && err.message) || 'Could not load project files.');
     }
   }
 
@@ -420,22 +543,322 @@
       var opt = document.createElement('option');
       opt.value = video.id;
       var status = String(video.status || 'ready');
+      var pct = encodingProgressMap[video.id];
+      var statusLabel = status === 'processing' && typeof pct === 'number' ? ('processing ' + pct + '%') : status;
       var ago = Format.timeAgo(video.created_at);
-      var suffix = [Format.formatTimecode(video.duration_s), status];
+      var suffix = [Format.formatTimecode(video.duration_s), statusLabel];
+      if (video.reviewLinkStatus === 'disabled') suffix.push('link disabled');
+      else if (video.reviewLinkStatus === 'expired') suffix.push('link expired');
       if (ago) suffix.push(ago);
       opt.textContent = (video.title || 'Untitled Cut') + ' (' + suffix.join(' · ') + ')';
       el.feedbackCutSelect.appendChild(opt);
     });
 
     el.feedbackCutSelect.value = selectedCutId;
+    if (el.btnLoadMoreCuts) el.btnLoadMoreCuts.hidden = !hasMoreVideos;
     updateFeedbackControls();
+  }
+
+  async function refreshEncodingProgress() {
+    var processingIds = recentVideos
+      .filter(function (v) { return v && v.status === 'processing' && v.id; })
+      .map(function (v) { return v.id; });
+    if (processingIds.length === 0 || !config.apiKey) return;
+    try {
+      var client = makeClient();
+      if (typeof client.getEncodingProgress !== 'function') return;
+      var res = await client.getEncodingProgress(processingIds.slice(0, 100));
+      if (res && res.progress && typeof res.progress === 'object') {
+        Object.keys(res.progress).forEach(function (vid) {
+          encodingProgressMap[vid] = Math.round(Number(res.progress[vid]) || 0);
+        });
+        renderCutSelector(recentVideos);
+      }
+    } catch (_) {}
   }
 
   function updateFeedbackControls() {
     var cut = getSelectedCut();
-    el.btnFeedbackCopy.disabled = !cut;
-    el.btnFeedbackOpen.disabled = !cut;
-    el.btnSyncMarkers.disabled = !cut || currentComments.length === 0;
+    var linkBlocked = cut && (cut.reviewLinkStatus === 'disabled' || cut.reviewLinkStatus === 'expired');
+    el.btnFeedbackCopy.disabled = !cut || linkBlocked;
+    el.btnFeedbackOpen.disabled = !cut || linkBlocked;
+    if (el.btnFeedbackDelete) el.btnFeedbackDelete.disabled = !cut;
+    var hasSyncable = currentComments.some(function (c) { return c.timecodeSeconds !== null && c.timecodeSeconds !== undefined; });
+    el.btnSyncMarkers.disabled = !cut || !hasSyncable;
+  }
+
+  function appendCommentCard(comment, idx) {
+    var card = document.createElement('article');
+    card.className = 'comment-card' + (comment.isReply ? ' is-reply' : '');
+    card.style.animationDelay = (idx * 35) + 'ms';
+
+    var head = document.createElement('div');
+    head.className = 'row-between';
+
+    var author = document.createElement('span');
+    author.className = 'comment-author';
+    author.textContent = comment.author || 'Client';
+
+    var hasTimestamp = comment.timecodeSeconds !== null && comment.timecodeSeconds !== undefined;
+    var tcNode;
+    if (hasTimestamp) {
+      tcNode = document.createElement('button');
+      tcNode.type = 'button';
+      tcNode.className = 'timecode-btn';
+      var tcLabel = Format.formatTimecode(comment.timecodeSeconds);
+      tcNode.textContent = tcLabel;
+      tcNode.setAttribute('aria-label', 'Jump playhead to ' + tcLabel);
+      tcNode.addEventListener('click', async function () {
+        setFeedbackError('');
+        var activeItem = getSelectedHostItem();
+        var res = await Cep.seekPlayhead(comment.timecodeSeconds, activeItem ? activeItem.id : '');
+        if (!res || !res.ok) {
+          setFeedbackError((res && res.error) || 'Could not seek host playhead.');
+          return;
+        }
+        announce('Playhead moved to ' + tcLabel);
+      });
+    } else {
+      tcNode = document.createElement('span');
+      tcNode.className = 'timecode-badge';
+      tcNode.textContent = 'General';
+    }
+
+    head.append(author, tcNode);
+
+    var body = null;
+    if (comment.text && comment.text.trim()) {
+      body = document.createElement('p');
+      body.className = 'comment-body';
+      body.textContent = comment.text;
+    }
+
+    var images = Array.isArray(comment.imageUrls) ? comment.imageUrls.filter(safeAvatarUrl) : [];
+    var imagesWrap = null;
+    if (images.length > 0) {
+      imagesWrap = document.createElement('div');
+      imagesWrap.className = 'comment-images';
+      images.forEach(function (imgUrl, imgIdx) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'comment-img-btn';
+        btn.setAttribute('aria-label', 'Open attached image ' + (imgIdx + 1));
+        var img = document.createElement('img');
+        img.src = imgUrl;
+        img.alt = 'Comment attachment ' + (imgIdx + 1);
+        img.referrerPolicy = 'no-referrer';
+        img.addEventListener('error', function () {
+          btn.textContent = 'Expired';
+          btn.title = 'Image link expired — click Refresh';
+        });
+        btn.addEventListener('click', function () {
+          Cep.openExternalUrl(imgUrl);
+        });
+        btn.appendChild(img);
+        imagesWrap.appendChild(btn);
+      });
+    }
+
+    var voiceUrl = comment.voiceNoteUrl || comment.voice_note_url;
+    var voiceCard = null;
+    if (voiceUrl) {
+      voiceCard = document.createElement('div');
+      voiceCard.className = 'voice-note-player';
+
+      var playBtn = document.createElement('button');
+      playBtn.type = 'button';
+      playBtn.className = 'voice-play-btn';
+      playBtn.setAttribute('aria-label', 'Play voice note');
+      playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+
+      var track = document.createElement('div');
+      track.className = 'voice-track';
+      var fill = document.createElement('div');
+      fill.className = 'voice-fill';
+      track.appendChild(fill);
+
+      var timeLabel = document.createElement('span');
+      timeLabel.className = 'mono tabular-nums voice-time';
+      timeLabel.textContent = 'Voice note';
+
+      var audio = null;
+      function ensureAudio() {
+        if (audio) return audio;
+        audio = new Audio(voiceUrl);
+        audio.addEventListener('loadedmetadata', function () {
+          if (audio.duration && !isNaN(audio.duration)) {
+            timeLabel.textContent = Format.formatTimecode(audio.duration);
+          }
+        });
+        audio.addEventListener('timeupdate', function () {
+          if (audio.duration && !isNaN(audio.duration)) {
+            var pct = (audio.currentTime / audio.duration) * 100;
+            fill.style.width = pct + '%';
+            timeLabel.textContent = Format.formatTimecode(audio.currentTime) + ' / ' + Format.formatTimecode(audio.duration);
+          }
+        });
+        audio.addEventListener('error', function () {
+          timeLabel.textContent = 'Expired · Refresh';
+        });
+        audio.addEventListener('ended', function () {
+          playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+          fill.style.width = '0%';
+          if (audio.duration && !isNaN(audio.duration)) {
+            timeLabel.textContent = Format.formatTimecode(audio.duration);
+          }
+          if (currentActiveAudio === audio) {
+            currentActiveAudio = null;
+            currentActiveAudioBtn = null;
+          }
+        });
+        return audio;
+      }
+
+      track.addEventListener('click', function (e) {
+        if (!audio || !audio.duration || isNaN(audio.duration)) return;
+        var rect = track.getBoundingClientRect();
+        var pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        audio.currentTime = pct * audio.duration;
+        fill.style.width = (pct * 100) + '%';
+      });
+
+      playBtn.addEventListener('click', function () {
+        var player = ensureAudio();
+        if (currentActiveAudio && currentActiveAudio !== player) {
+          stopActiveAudio();
+        }
+
+        if (player.paused) {
+          currentActiveAudio = player;
+          currentActiveAudioBtn = playBtn;
+          player.play().then(function () {
+            if (currentActiveAudio !== player) {
+              player.pause();
+              player.currentTime = 0;
+              return;
+            }
+            playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+          }).catch(function (e) {
+            if (currentActiveAudio === player) {
+              currentActiveAudio = null;
+              currentActiveAudioBtn = null;
+            }
+            setFeedbackError('Audio expired or failed to play. Click Refresh to retry. ' + ((e && e.message) || ''));
+          });
+        } else {
+          stopActiveAudio();
+        }
+      });
+
+      voiceCard.append(playBtn, track, timeLabel);
+    }
+
+    var replyForm = document.createElement('form');
+    replyForm.className = 'comment-reply-form';
+    replyForm.hidden = true;
+    var replyInput = document.createElement('input');
+    replyInput.type = 'text';
+    replyInput.className = 'text-input';
+    replyInput.placeholder = 'Write a reply...';
+    var replyRow = document.createElement('div');
+    replyRow.className = 'inline-actions';
+    var replySend = document.createElement('button');
+    replySend.type = 'submit';
+    replySend.className = 'btn btn-ghost-sm';
+    replySend.textContent = 'Send reply';
+    var replyCancel = document.createElement('button');
+    replyCancel.type = 'button';
+    replyCancel.className = 'btn btn-ghost-sm';
+    replyCancel.textContent = 'Cancel';
+    replyCancel.addEventListener('click', function () { replyForm.hidden = true; });
+    replyRow.append(replySend, replyCancel);
+    replyForm.append(replyInput, replyRow);
+    replyForm.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var text = replyInput.value.trim();
+      if (!text) return;
+      replySend.disabled = true;
+      setFeedbackError('');
+      try {
+        await makeClient().replyComment({ commentId: comment.id, replyText: text });
+        replyInput.value = '';
+        replyForm.hidden = true;
+        await loadCommentsForSelectedCut();
+      } catch (err) {
+        setFeedbackError((err && err.message) || 'Could not post reply.');
+      } finally {
+        replySend.disabled = false;
+      }
+    });
+
+    var foot = document.createElement('div');
+    foot.className = 'comment-foot';
+
+    var leftTag = document.createElement('span');
+    var tags = [];
+    if (voiceUrl) tags.push('Voice note');
+    if (images.length > 0) tags.push(images.length + (images.length === 1 ? ' image' : ' images'));
+    if (comment.isReply) tags.push('Reply');
+    if (syncedCommentIds.has(comment.id)) tags.push('Synced');
+    leftTag.textContent = tags.join(' · ');
+
+    var rightActions = document.createElement('div');
+    rightActions.className = 'comment-actions';
+
+    if (comment.id && !comment.isReply) {
+      var replyBtn = document.createElement('button');
+      replyBtn.type = 'button';
+      replyBtn.className = 'comment-link-btn';
+      replyBtn.textContent = 'Reply';
+      replyBtn.addEventListener('click', function () {
+        replyForm.hidden = !replyForm.hidden;
+        if (!replyForm.hidden) replyInput.focus();
+      });
+      rightActions.appendChild(replyBtn);
+    }
+
+    if (comment.id) {
+      var armedDelete = false;
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'comment-link-btn';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async function () {
+        if (!armedDelete) {
+          armedDelete = true;
+          delBtn.textContent = 'Confirm';
+          setTimeout(function () {
+            armedDelete = false;
+            delBtn.textContent = 'Delete';
+          }, 4000);
+          return;
+        }
+        delBtn.disabled = true;
+        setFeedbackError('');
+        try {
+          await makeClient().deleteComment(comment.id);
+          await loadCommentsForSelectedCut();
+        } catch (err) {
+          setFeedbackError((err && err.message) || 'Could not delete comment.');
+          delBtn.disabled = false;
+        }
+      });
+      rightActions.appendChild(delBtn);
+    }
+
+    var ago = document.createElement('span');
+    ago.className = 'mono';
+    ago.textContent = Format.timeAgo(comment.createdAt);
+    rightActions.appendChild(ago);
+
+    foot.append(leftTag, rightActions);
+    card.appendChild(head);
+    if (body) card.appendChild(body);
+    if (imagesWrap) card.appendChild(imagesWrap);
+    if (voiceCard) card.appendChild(voiceCard);
+    card.appendChild(replyForm);
+    card.appendChild(foot);
+    el.commentsList.appendChild(card);
   }
 
   function renderComments(comments) {
@@ -456,146 +879,30 @@
       return;
     }
 
-    currentComments.forEach(function (comment, idx) {
-      var card = document.createElement('article');
-      card.className = 'comment-card' + (comment.isReply ? ' is-reply' : '');
-      card.style.animationDelay = (idx * 35) + 'ms';
+    var repliesByParent = {};
+    var topLevel = [];
+    currentComments.forEach(function (c) {
+      if (c.parentId) {
+        if (!repliesByParent[c.parentId]) repliesByParent[c.parentId] = [];
+        repliesByParent[c.parentId].push(c);
+      } else {
+        topLevel.push(c);
+      }
+    });
 
-      var head = document.createElement('div');
-      head.className = 'row-between';
-
-      var author = document.createElement('span');
-      author.className = 'comment-author';
-      author.textContent = comment.author || 'Client';
-
-      var tcBtn = document.createElement('button');
-      tcBtn.type = 'button';
-      tcBtn.className = 'timecode-btn';
-      var tcLabel = Format.formatTimecode(comment.timecodeSeconds);
-      tcBtn.textContent = tcLabel;
-      tcBtn.setAttribute('aria-label', 'Jump playhead to ' + tcLabel);
-      tcBtn.addEventListener('click', async function () {
-        setFeedbackError('');
-        var activeItem = getSelectedHostItem();
-        var res = await Cep.seekPlayhead(comment.timecodeSeconds, activeItem ? activeItem.id : '');
-        if (!res || !res.ok) {
-          setFeedbackError((res && res.error) || 'Could not seek host playhead.');
-          return;
-        }
-        announce('Playhead moved to ' + tcLabel);
+    var idx = 0;
+    var rendered = {};
+    topLevel.forEach(function (comment) {
+      rendered[comment.id] = true;
+      appendCommentCard(comment, idx++);
+      var children = repliesByParent[comment.id] || [];
+      children.forEach(function (reply) {
+        rendered[reply.id] = true;
+        appendCommentCard(Object.assign({}, reply, { isReply: true }), idx++);
       });
-
-      head.append(author, tcBtn);
-
-      var body = null;
-      if (comment.text && comment.text.trim()) {
-        body = document.createElement('p');
-        body.className = 'comment-body';
-        body.textContent = comment.text;
-      }
-
-      var voiceUrl = comment.voiceNoteUrl || comment.voice_note_url;
-      var voiceCard = null;
-      if (voiceUrl) {
-        voiceCard = document.createElement('div');
-        voiceCard.className = 'voice-note-player';
-
-        var playBtn = document.createElement('button');
-        playBtn.type = 'button';
-        playBtn.className = 'voice-play-btn';
-        playBtn.setAttribute('aria-label', 'Play voice note');
-        playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-
-        var track = document.createElement('div');
-        track.className = 'voice-track';
-        var fill = document.createElement('div');
-        fill.className = 'voice-fill';
-        track.appendChild(fill);
-
-        var timeLabel = document.createElement('span');
-        timeLabel.className = 'mono tabular-nums voice-time';
-        timeLabel.textContent = 'Voice note';
-
-        var audio = null;
-        function ensureAudio() {
-          if (audio) return audio;
-          audio = new Audio(voiceUrl);
-          audio.addEventListener('loadedmetadata', function () {
-            if (audio.duration && !isNaN(audio.duration)) {
-              timeLabel.textContent = Format.formatTimecode(audio.duration);
-            }
-          });
-          audio.addEventListener('timeupdate', function () {
-            if (audio.duration && !isNaN(audio.duration)) {
-              var pct = (audio.currentTime / audio.duration) * 100;
-              fill.style.width = pct + '%';
-              timeLabel.textContent = Format.formatTimecode(audio.currentTime) + ' / ' + Format.formatTimecode(audio.duration);
-            }
-          });
-          audio.addEventListener('ended', function () {
-            playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-            fill.style.width = '0%';
-            if (audio.duration && !isNaN(audio.duration)) {
-              timeLabel.textContent = Format.formatTimecode(audio.duration);
-            }
-            if (currentActiveAudio === audio) {
-              currentActiveAudio = null;
-              currentActiveAudioBtn = null;
-            }
-          });
-          return audio;
-        }
-
-        track.addEventListener('click', function (e) {
-          if (!audio || !audio.duration || isNaN(audio.duration)) return;
-          var rect = track.getBoundingClientRect();
-          var pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-          audio.currentTime = pct * audio.duration;
-          fill.style.width = (pct * 100) + '%';
-        });
-
-        playBtn.addEventListener('click', function () {
-          var player = ensureAudio();
-          if (currentActiveAudio && currentActiveAudio !== player) {
-            stopActiveAudio();
-          }
-
-          if (player.paused) {
-            player.play().then(function () {
-              playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
-              currentActiveAudio = player;
-              currentActiveAudioBtn = playBtn;
-            }).catch(function (e) {
-              setFeedbackError('Audio playback failed: ' + (e && e.message));
-            });
-          } else {
-            stopActiveAudio();
-          }
-        });
-
-        voiceCard.append(playBtn, track, timeLabel);
-      }
-
-      var foot = document.createElement('div');
-      foot.className = 'comment-foot';
-
-      var leftTag = document.createElement('span');
-      var tags = [];
-      if (voiceUrl) tags.push('🎙️ Voice note');
-      if (comment.isReply) tags.push('Reply');
-      if (syncedCommentIds.has(comment.id)) tags.push('Synced');
-      leftTag.textContent = tags.join(' · ');
-
-      var ago = document.createElement('span');
-      ago.className = 'mono';
-      ago.textContent = Format.timeAgo(comment.createdAt);
-
-      foot.append(leftTag, ago);
-      card.appendChild(head);
-      if (body) card.appendChild(body);
-      if (voiceCard) card.appendChild(voiceCard);
-      card.appendChild(foot);
-      el.commentsList.appendChild(card);
+    });
+    currentComments.forEach(function (c) {
+      if (!rendered[c.id]) appendCommentCard(c, idx++);
     });
   }
 
@@ -640,6 +947,11 @@
   }
 
   function applySelectedHostItem(item, shouldSetDefaultRange) {
+    var syncContextKey = (currentHost && currentHost.projectName ? currentHost.projectName : '') + '::' + (item && item.id ? item.id : '');
+    if (syncContextKey !== lastSyncedContextKey) {
+      lastSyncedContextKey = syncContextKey;
+      syncedCommentIds.clear();
+    }
     if (!item) {
       el.uploadWorkArea.checked = false;
       el.uploadWorkArea.disabled = true;
@@ -817,6 +1129,7 @@
     var state = {
       tempPath: tempPath,
       renderJobId: null,
+      renderMode: '',
       cancelled: false,
       tusHandle: null,
     };
@@ -826,31 +1139,73 @@
     showProgressUI(
       'Rendering ' + (itemName || 'cut') + '...',
       null,
-      currentHost.host === 'AEFT' ? 'Rendering composition in After Effects...' : 'Queued in Adobe Media Encoder...',
+      currentHost.host === 'AEFT' ? 'Preparing composition export...' : 'Queued in Adobe Media Encoder...',
       false,
       false
     );
 
-    var startRes = await Cep.startHostRender(tempPath, workAreaOnly, targetId);
+    var presetPath = '';
+    if (currentHost.host === 'PPRO' && typeof Cep.findH264PresetAsync === 'function') {
+      presetPath = await Cep.findH264PresetAsync(currentHost.appPath || '');
+      if (state.cancelled) {
+        throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
+      }
+    }
+
+    var startRes = await Cep.startHostRender(tempPath, workAreaOnly, targetId, presetPath);
     if (!startRes || !startRes.ok) {
       throw new Error((startRes && startRes.error) || 'Host render failed.');
     }
 
     var jobData = startRes.data || {};
     state.renderJobId = jobData.jobId || null;
+    state.renderMode = jobData.mode || '';
     if (jobData.outputPath) {
       state.tempPath = jobData.outputPath;
+    }
+
+    if (state.cancelled) {
+      if (state.renderJobId && state.renderMode !== 'ame' && typeof Cep.cancelHostRender === 'function') {
+        await Cep.cancelHostRender(state.renderJobId);
+      }
+      throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
     }
 
     if (jobData.status === 'complete') {
       return state.tempPath;
     }
 
+    var lastSize = -1;
+    var stableCount = 0;
+
     while (!state.cancelled) {
-      await waitMs(750);
+      await waitMs(state.renderMode === 'ame' ? 1000 : 1200);
       if (state.cancelled) {
         throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
       }
+
+      if (typeof Cep.statFileAsync === 'function') {
+        var asyncInfo = await Cep.statFileAsync(state.tempPath);
+        if (asyncInfo && asyncInfo.sizeBytes > 0) {
+          el.uploadProgressMeta.textContent = 'Encoding · ' + Format.formatBytes(asyncInfo.sizeBytes) + ' written';
+          if (state.renderMode === 'ame') {
+            if (asyncInfo.sizeBytes === lastSize) {
+              stableCount++;
+              if (stableCount >= 10 && (typeof Cep.isFileUnlockedAsync !== 'function' || await Cep.isFileUnlockedAsync(state.tempPath))) {
+                return state.tempPath;
+              }
+            } else {
+              lastSize = asyncInfo.sizeBytes;
+              stableCount = 1;
+            }
+          }
+        }
+      }
+
+      if (state.renderMode === 'ame') {
+        continue;
+      }
+
       var statusRes = await Cep.getHostRenderStatus(state.renderJobId);
       if (!statusRes || !statusRes.ok) {
         throw new Error((statusRes && statusRes.error) || 'Failed checking Adobe Media Encoder progress.');
@@ -860,6 +1215,10 @@
         state.tempPath = st.outputPath;
       }
       if (st.status === 'complete') {
+        if (typeof Cep.isFileUnlockedAsync === 'function') {
+          var ready = await Cep.isFileUnlockedAsync(state.tempPath);
+          if (!ready) continue;
+        }
         return state.tempPath;
       }
       if (st.status === 'cancelled') {
@@ -911,6 +1270,18 @@
         throw new Error('Rendered video file could not be read from disk.');
       }
 
+      var videoTrack = { '@type': 'Video' };
+      if (item.width) videoTrack.Width = Number(item.width);
+      if (item.height) videoTrack.Height = Number(item.height);
+      if (item.frameRate) videoTrack.FrameRate = Number(item.frameRate);
+      if (estDuration > 0) videoTrack.Duration = Number(estDuration);
+      var originalMetadata = {
+        filename: fileInfo.name,
+        mimeType: Uploader && typeof Uploader.detectMimeType === 'function' ? Uploader.detectMimeType(fileInfo.name) : 'video/mp4',
+        modifiedAt: new Date().toISOString(),
+        tracks: Object.keys(videoTrack).length > 1 ? [videoTrack] : [],
+      };
+
       var tusHandle = Uploader.startSignedTusUpload({
         api: client,
         cep: Cep,
@@ -921,7 +1292,9 @@
         title: hostTitle,
         folderId: folderId,
         instantPlayback: Boolean(el.uploadInstantPlayback && el.uploadInstantPlayback.checked),
+        allowDownload: Boolean(el.uploadAllowDownload && el.uploadAllowDownload.checked),
         estimatedDurationSeconds: estDuration,
+        originalMetadata: originalMetadata,
         remainingBytes: quotaRemainingBytes,
         onPhase: function (phase, info) {
           var meta = info && info.sizeBytes ? Format.formatBytes(info.sizeBytes) : el.uploadProgressMeta.textContent;
@@ -977,9 +1350,12 @@
 
       try {
         var freshCtx = await client.getContext();
+        hasMoreVideos = Boolean(freshCtx.hasMoreVideos);
+        nextVideosOffset = typeof freshCtx.nextOffset === 'number' ? freshCtx.nextOffset : null;
         renderStorage(freshCtx.user);
         renderFolders(freshCtx.folders);
         renderCutSelector(freshCtx.recentVideos || recentVideos);
+        refreshEncodingProgress();
       } catch (_) {}
     } catch (err) {
       hideProgressUI();
@@ -1000,8 +1376,15 @@
 
   async function resolveReviewUrlForCut(cut) {
     if (!cut) return null;
+    if (cut.reviewLinkStatus === 'disabled') {
+      throw new Error('This review link is disabled. Re-enable it on the CrewCut web app.');
+    }
+    if (cut.reviewLinkStatus === 'expired') {
+      throw new Error('This review link has expired.');
+    }
     if (cut.reviewUrl) return migrateAppUrl(cut.reviewUrl);
     var res = await makeClient().getOrCreateReviewLink(cut.id);
+    cut.reviewLinkStatus = res.reviewLinkStatus || 'active';
     cut.reviewUrl = migrateAppUrl(res.reviewUrl);
     cut.reviewToken = res.reviewToken;
     return cut.reviewUrl;
@@ -1016,6 +1399,8 @@
 
     var data = await client.getContext();
     config = Cep.saveConfig(candidateConfig);
+    hasMoreVideos = Boolean(data.hasMoreVideos);
+    nextVideosOffset = typeof data.nextOffset === 'number' ? data.nextOffset : null;
 
     renderUserIdentity(data.user);
     el.userPlanBadge.textContent = Format.formatPlanName(data.user && data.user.plan);
@@ -1027,6 +1412,7 @@
     if (selectedCutId) {
       await loadCommentsForSelectedCut();
     }
+    refreshEncodingProgress();
   }
 
   function selectTab(targetTab) {
@@ -1199,7 +1585,11 @@
       if (!activeTransfer) return;
       activeTransfer.cancelled = true;
       if (activeTransfer.renderJobId && !activeTransfer.tusHandle) {
-        await Cep.cancelHostRender(activeTransfer.renderJobId);
+        if (activeTransfer.renderMode === 'ame') {
+          announce('Stopped waiting. If Media Encoder is still encoding, cancel it there.');
+        } else {
+          await Cep.cancelHostRender(activeTransfer.renderJobId);
+        }
       }
       if (activeTransfer.tusHandle) {
         await activeTransfer.tusHandle.cancel();
@@ -1233,8 +1623,126 @@
 
     el.feedbackCutSelect.addEventListener('change', function () {
       selectedCutId = el.feedbackCutSelect.value;
+      if (el.feedbackDeleteConfirm) el.feedbackDeleteConfirm.hidden = true;
       loadCommentsForSelectedCut();
     });
+
+    if (el.btnLoadMoreCuts) {
+      el.btnLoadMoreCuts.addEventListener('click', async function () {
+        if (!hasMoreVideos || nextVideosOffset === null) return;
+        el.btnLoadMoreCuts.disabled = true;
+        try {
+          var page = await makeClient().getContext({ limit: 50, offset: nextVideosOffset });
+          var existingIds = {};
+          recentVideos.forEach(function (v) { existingIds[v.id] = true; });
+          (page.recentVideos || []).forEach(function (v) {
+            if (!existingIds[v.id]) recentVideos.push(v);
+          });
+          hasMoreVideos = Boolean(page.hasMoreVideos);
+          nextVideosOffset = typeof page.nextOffset === 'number' ? page.nextOffset : null;
+          renderCutSelector(recentVideos);
+          refreshEncodingProgress();
+        } catch (err) {
+          setFeedbackError((err && err.message) || 'Could not load more cuts.');
+        } finally {
+          el.btnLoadMoreCuts.disabled = false;
+        }
+      });
+    }
+
+    if (el.btnFeedbackDelete && el.feedbackDeleteConfirm) {
+      el.btnFeedbackDelete.addEventListener('click', function () {
+        if (!getSelectedCut()) return;
+        el.feedbackDeleteConfirm.hidden = false;
+      });
+      if (el.btnFeedbackDeleteCancel) {
+        el.btnFeedbackDeleteCancel.addEventListener('click', function () {
+          el.feedbackDeleteConfirm.hidden = true;
+        });
+      }
+      if (el.btnFeedbackDeleteConfirm) {
+        el.btnFeedbackDeleteConfirm.addEventListener('click', async function () {
+          var cut = getSelectedCut();
+          if (!cut) return;
+          el.btnFeedbackDeleteConfirm.disabled = true;
+          setFeedbackError('');
+          try {
+            await makeClient().deleteVideo(cut.id);
+            el.feedbackDeleteConfirm.hidden = true;
+            recentVideos = recentVideos.filter(function (v) { return v.id !== cut.id; });
+            selectedCutId = recentVideos.length ? recentVideos[0].id : '';
+            renderCutSelector(recentVideos);
+            await loadCommentsForSelectedCut();
+            try {
+              var refreshed = await makeClient().getContext();
+              renderStorage(refreshed.user);
+            } catch (_) {}
+          } catch (err) {
+            setFeedbackError((err && err.message) || 'Could not delete cut.');
+          } finally {
+            el.btnFeedbackDeleteConfirm.disabled = false;
+          }
+        });
+      }
+    }
+
+    if (el.uploadFolderSelect) {
+      el.uploadFolderSelect.addEventListener('change', loadProjectFilesForSelectedFolder);
+    }
+    if (el.btnRefreshFiles) {
+      el.btnRefreshFiles.addEventListener('click', loadProjectFilesForSelectedFolder);
+    }
+    if (el.btnUploadProjectFile) {
+      el.btnUploadProjectFile.addEventListener('click', async function () {
+        setProjectFilesError('');
+        var folderId = el.uploadFolderSelect.value || '';
+        var projectId = resolveRootProjectId(folderId);
+        if (!projectId) {
+          setProjectFilesError('Select a CrewCut folder first.');
+          return;
+        }
+        var picked = Cep.pickFileDialog && Cep.pickFileDialog('Select companion project file');
+        if (!picked) return;
+        if (Number.isFinite(quotaRemainingBytes) && picked.sizeBytes > quotaRemainingBytes) {
+          setProjectFilesError('File exceeds remaining storage quota.');
+          return;
+        }
+        el.btnUploadProjectFile.disabled = true;
+        el.btnUploadProjectFile.textContent = 'Uploading...';
+        try {
+          var client = makeClient();
+          var signed = await client.signProjectFileUpload({
+            projectId: projectId,
+            folderId: folderId && folderId !== projectId ? folderId : null,
+            filename: picked.name,
+            sizeBytes: picked.sizeBytes,
+            contentType: 'application/octet-stream',
+          });
+          var isDirect = signed && signed.mode === 'direct';
+          await Cep.uploadFileStream({
+            url: signed.uploadUrl,
+            method: signed.method || (isDirect ? 'PUT' : 'POST'),
+            apiKey: isDirect ? '' : config.apiKey,
+            contentType: signed.contentType || 'application/octet-stream',
+            filePath: picked.path,
+            sizeBytes: picked.sizeBytes,
+          });
+          if (isDirect) {
+            await client.completeProjectFileUpload(signed.uploadToken);
+          }
+          await loadProjectFilesForSelectedFolder();
+          try {
+            var refreshed = await client.getContext();
+            renderStorage(refreshed.user);
+          } catch (_) {}
+        } catch (err) {
+          setProjectFilesError((err && err.message) || 'Project file upload failed.');
+        } finally {
+          el.btnUploadProjectFile.disabled = false;
+          el.btnUploadProjectFile.textContent = 'Upload file';
+        }
+      });
+    }
 
     el.btnRefreshComments.addEventListener('click', loadCommentsForSelectedCut);
 
@@ -1284,12 +1792,20 @@
           return;
         }
         var data = res.data || {};
-        currentComments.forEach(function (c) { syncedCommentIds.add(c.id); });
+        currentComments.forEach(function (c) {
+          if (c && c.id && c.timecodeSeconds !== null && c.timecodeSeconds !== undefined) {
+            syncedCommentIds.add(c.id);
+          }
+        });
         var added = Number(data.added || 0);
         var skipped = Number(data.skipped || 0);
+        var skippedGeneral = Number(data.skippedGeneral || 0);
         var summary = added > 0
           ? ('Added ' + added + (added === 1 ? ' marker' : ' markers') + (skipped > 0 ? ' (' + skipped + ' already synced)' : ''))
-          : ('All ' + skipped + (skipped === 1 ? ' marker' : ' markers') + ' already synced');
+          : ('All ' + skipped + (skipped === 1 ? ' timestamped marker' : ' timestamped markers') + ' already synced');
+        if (skippedGeneral > 0) {
+          summary += ' · ' + skippedGeneral + ' general skipped';
+        }
         el.syncStatusLine.textContent = summary;
         el.syncStatusLine.hidden = false;
         announce(summary);
@@ -1371,18 +1887,22 @@
   }
 
   function bindSpotlightEffect() {
+    var rafId = 0;
+    var pendingEvent = null;
     document.addEventListener('pointermove', function (e) {
-      var cards = document.querySelectorAll('.surface-card, .comment-card, .recessed-box');
-      for (var i = 0; i < cards.length; i++) {
-        var card = cards[i];
+      pendingEvent = e;
+      if (rafId) return;
+      rafId = (root.requestAnimationFrame || function (cb) { return setTimeout(cb, 16); })(function () {
+        rafId = 0;
+        var ev = pendingEvent;
+        pendingEvent = null;
+        if (!ev || !ev.target || typeof ev.target.closest !== 'function') return;
+        var card = ev.target.closest('.surface-card, .comment-card, .recessed-box');
+        if (!card) return;
         var rect = card.getBoundingClientRect();
-        var x = e.clientX - rect.left;
-        var y = e.clientY - rect.top;
-        if (x >= -40 && x <= rect.width + 40 && y >= -40 && y <= rect.height + 40) {
-          card.style.setProperty('--mouse-x', x + 'px');
-          card.style.setProperty('--mouse-y', y + 'px');
-        }
-      }
+        card.style.setProperty('--mouse-x', (ev.clientX - rect.left) + 'px');
+        card.style.setProperty('--mouse-y', (ev.clientY - rect.top) + 'px');
+      });
     }, { passive: true });
   }
 
@@ -1417,7 +1937,20 @@
   function applyOtaUiPatches() {
     var shell = document.querySelector && document.querySelector('.panel-shell');
     var topbar = shell && shell.querySelector('.topbar');
-    if (!el.btnSettings && topbar) {
+    var topbarActions = topbar && topbar.querySelector('.topbar-actions');
+    if (topbar && !topbarActions) {
+      topbarActions = document.createElement('div');
+      topbarActions.className = 'topbar-actions';
+      var headerActions = topbar.querySelector('.header-actions');
+      if (headerActions) {
+        topbar.insertBefore(topbarActions, headerActions);
+        topbarActions.appendChild(headerActions);
+      } else {
+        topbar.appendChild(topbarActions);
+      }
+    }
+
+    if (!el.btnSettings && topbarActions) {
       var settingsRoot = document.createElement('div');
       settingsRoot.id = 'plugin-settings';
       settingsRoot.className = 'plugin-settings';
@@ -1429,7 +1962,7 @@
       settingsButton.setAttribute('aria-expanded', 'false');
       settingsButton.setAttribute('aria-controls', 'settings-panel');
       settingsButton.title = 'Settings';
-      settingsButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .33 1.82l.06.06-1.5 2.6-.08-.02a1.65 1.65 0 0 0-1.78.53l-.05.07h-3l-.02-.08a1.65 1.65 0 0 0-1.4-1.2l-.09-.01-2.6-1.5.02-.09a1.65 1.65 0 0 0-.53-1.78l-.07-.05v-3l.08-.02a1.65 1.65 0 0 0 .53-1.78l-.02-.09 2.6-1.5.09.01a1.65 1.65 0 0 0 1.4-1.2l.02-.08h3l.05.07a1.65 1.65 0 0 0 1.78.53l.08-.02 1.5 2.6-.06.06a1.65 1.65 0 0 0-.33 1.82l.08.02v3z"/></svg>';
+      settingsButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.09a2 2 0 0 1 1 1.73v.5a2 2 0 0 1-1 1.73l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.73l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';
 
       var settingsPanel = document.createElement('section');
       settingsPanel.id = 'settings-panel';
@@ -1456,7 +1989,7 @@
 
       settingsPanel.append(settingsHeading, feedbackButton, versionLine);
       settingsRoot.append(settingsButton, settingsPanel);
-      topbar.appendChild(settingsRoot);
+      topbarActions.appendChild(settingsRoot);
       el.settingsRoot = settingsRoot;
       el.btnSettings = settingsButton;
       el.settingsPanel = settingsPanel;

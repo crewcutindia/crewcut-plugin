@@ -8,7 +8,7 @@ if (Test-Path $stagingDir) {
 }
 New-Item -ItemType Directory -Path $stagingDir | Out-Null
 
-$items = @("CSXS", "client", "host", "node_modules", ".debug", "package.json", "install.bat", "uninstall.bat")
+$items = @("CSXS", "client", "host", "node_modules", "package.json", "install.bat", "uninstall.bat")
 foreach ($it in $items) {
     $src = Join-Path $repoRoot $it
     if (Test-Path $src) {

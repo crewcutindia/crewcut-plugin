@@ -1,10 +1,10 @@
 {
-  "version": "1.0.6",
+  "version": "1.0.8",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-23T17:08:05Z",
-  "changelog": "Added a first-run beta notice and settings access to the feedback form and plugin version.",
+  "publishedAt": "2026-12-24T11:24:59Z",
+  "changelog": "Non-blocking AE export via Media Encoder, DaVinci Resolve parity, comment images/replies/deletes, direct Drive uploads, and no per-file/daily/25% upload caps.",
   "sha256": {
-    "app.js": "E1B137975944A525B700FB643DB3BD45B283EE858983CB744FD5A97FAE2904E6",
-    "styles.css": "8183974617329377C286F6C22509C02789E8CD2F319FF5A011F543E6733787EE"
+    "app.js": "507fc799fb35a2ec4fa0ec8ea3156f28b7794fb4d1b5851d0bec3a8ef2e85ee4",
+    "styles.css": "d2d8ab12006d018e945857927d290a16ffe2de5a1fea3e7ddf4956226da6c388"
   }
 }

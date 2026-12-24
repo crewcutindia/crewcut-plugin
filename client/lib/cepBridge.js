@@ -312,9 +312,165 @@
     }
   }
 
-  function startHostRender(outputPath, workAreaOnly, targetId) {
+  function statFileAsync(filePath) {
+    var nodeReq = getNodeRequire();
+    if (!nodeReq || !filePath) return Promise.resolve({ exists: false, sizeBytes: 0 });
+    return new Promise(function (resolve) {
+      try {
+        var fs = nodeReq('fs');
+        fs.stat(filePath, function (err, st) {
+          if (err || !st || !st.isFile()) {
+            resolve({ exists: false, sizeBytes: 0 });
+            return;
+          }
+          resolve({ exists: true, sizeBytes: Number(st.size || 0) });
+        });
+      } catch (_) {
+        resolve({ exists: false, sizeBytes: 0 });
+      }
+    });
+  }
+
+  function isFileUnlockedAsync(filePath) {
+    var nodeReq = getNodeRequire();
+    if (!nodeReq || !filePath) return Promise.resolve(true);
+    return new Promise(function (resolve) {
+      try {
+        var fs = nodeReq('fs');
+        fs.open(filePath, 'r+', function (err, fd) {
+          if (err) {
+            resolve(err.code !== 'EBUSY' && err.code !== 'EACCES' && err.code !== 'EPERM' && err.code !== 'ENOENT');
+            return;
+          }
+          fs.close(fd, function () {
+            resolve(true);
+          });
+        });
+      } catch (_) {
+        resolve(true);
+      }
+    });
+  }
+
+  function readDirAsync(fs, dirPath) {
+    return new Promise(function (resolve) {
+      fs.readdir(dirPath, function (err, names) {
+        if (err || !Array.isArray(names)) {
+          resolve([]);
+          return;
+        }
+        resolve(names);
+      });
+    });
+  }
+
+  function lstatAsync(fs, entryPath) {
+    return new Promise(function (resolve) {
+      fs.stat(entryPath, function (err, st) {
+        resolve(err ? null : st);
+      });
+    });
+  }
+
+  async function scanPresetDirAsync(fs, path, dirPath, depth, onlyCrewCut) {
+    if (!dirPath || depth > 3) return '';
+    var names = await readDirAsync(fs, dirPath);
+    var subDirs = [];
+    var fallback = '';
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i];
+      var full = path.join(dirPath, name);
+      var st = await lstatAsync(fs, full);
+      if (!st) continue;
+      if (st.isDirectory()) {
+        subDirs.push(full);
+        continue;
+      }
+      var lower = String(name || '').toLowerCase();
+      if (lower.slice(-4) !== '.epr') continue;
+      if (lower.indexOf('crewcut') !== -1) return full;
+      if (onlyCrewCut) continue;
+      if (lower.indexOf('match source - high bitrate') !== -1) return full;
+      if (
+        !fallback &&
+        (lower.indexOf('25mbps') !== -1 ||
+          lower.indexOf('25 mbps') !== -1 ||
+          lower.indexOf('match source') !== -1 ||
+          lower.indexOf('youtube 1080p') !== -1 ||
+          lower.indexOf('h.264') !== -1 ||
+          lower.indexOf('h264') !== -1)
+      ) {
+        fallback = full;
+      }
+    }
+    if (fallback) return fallback;
+    for (var j = 0; j < subDirs.length; j++) {
+      var nested = await scanPresetDirAsync(fs, path, subDirs[j], depth + 1, onlyCrewCut);
+      if (nested) return nested;
+    }
+    return '';
+  }
+
+  var cachedPresetPath = '';
+
+  async function findH264PresetAsync(appPath) {
+    var nodeReq = getNodeRequire();
+    if (!nodeReq) return '';
+    var fs = nodeReq('fs');
+    var os = nodeReq('os');
+    var path = nodeReq('path');
+    if (cachedPresetPath) {
+      var cachedStat = await lstatAsync(fs, cachedPresetPath);
+      if (cachedStat && cachedStat.isFile()) return cachedPresetPath;
+      cachedPresetPath = '';
+    }
+
+    var userCandidates = [];
+    var sysCandidates = [];
+    var docsAdobe = path.join(os.homedir(), 'Documents', 'Adobe');
+    var docNames = await readDirAsync(fs, docsAdobe);
+    for (var i = 0; i < docNames.length; i++) {
+      var lower = String(docNames[i] || '').toLowerCase();
+      if (lower.indexOf('media encoder') !== -1 || lower.indexOf('premiere') !== -1) {
+        userCandidates.push(path.join(docsAdobe, docNames[i], 'Presets'));
+      }
+    }
+    for (var u = 0; u < userCandidates.length; u++) {
+      var custom = await scanPresetDirAsync(fs, path, userCandidates[u], 0, true);
+      if (custom) {
+        cachedPresetPath = custom;
+        return custom;
+      }
+    }
+
+    if (appPath) {
+      sysCandidates.push(path.join(appPath, 'MediaIO', 'systempresets'));
+      var adobeRoot = path.dirname(appPath);
+      sysCandidates.push(path.join(adobeRoot, 'MediaIO', 'systempresets'));
+      var siblings = await readDirAsync(fs, adobeRoot);
+      for (var s = 0; s < siblings.length; s++) {
+        if (String(siblings[s] || '').toLowerCase().indexOf('media encoder') !== -1) {
+          sysCandidates.push(path.join(adobeRoot, siblings[s], 'MediaIO', 'systempresets'));
+        }
+      }
+    }
+    for (var k = 0; k < sysCandidates.length; k++) {
+      var match = await scanPresetDirAsync(fs, path, sysCandidates[k], 0, false);
+      if (match) {
+        cachedPresetPath = match;
+        return match;
+      }
+    }
+    return '';
+  }
+
+  function startHostRender(outputPath, workAreaOnly, targetId, presetPath) {
     return evalScript(
-      'ccStartRender(' + escapeJsArg(outputPath) + ', ' + Boolean(workAreaOnly) + ', ' + escapeJsArg(String(targetId || '')) + ')'
+      'ccStartRender(' +
+        escapeJsArg(outputPath) + ', ' +
+        Boolean(workAreaOnly) + ', ' +
+        escapeJsArg(String(targetId || '')) + ', ' +
+        escapeJsArg(String(presetPath || '')) + ')'
     );
   }
 
@@ -362,7 +518,7 @@
     }
 
     try {
-      var saved = globalThis.localStorage && globalThis.localStorage.getItem(BROWSER_STORAGE_KEY);
+      var saved = root.localStorage && root.localStorage.getItem(BROWSER_STORAGE_KEY);
       if (!saved) return defaults;
       var parsedLocal = JSON.parse(saved);
       return {
@@ -391,13 +547,20 @@
       var fs = nodeReq('fs');
       var path = nodeReq('path');
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+      var tmpPath = filePath + '.tmp';
+      try {
+        fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(tmpPath, filePath);
+      } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch (_) {}
+        throw err;
+      }
       return payload;
     }
 
     try {
-      if (globalThis.localStorage) {
-        globalThis.localStorage.setItem(BROWSER_STORAGE_KEY, JSON.stringify(payload));
+      if (root.localStorage) {
+        root.localStorage.setItem(BROWSER_STORAGE_KEY, JSON.stringify(payload));
       }
     } catch (_) {}
     return payload;
@@ -442,6 +605,68 @@
     return false;
   }
 
+  function pickFileDialog(title) {
+    if (typeof window === 'undefined' || !window.cep || !window.cep.fs || !window.cep.fs.showOpenDialog) {
+      return null;
+    }
+    var res = window.cep.fs.showOpenDialog(false, false, title || 'Select project file', '', []);
+    if (!res || res.err !== 0 || !res.data || !res.data.length) return null;
+    var pickedPath = toFsPath(res.data[0], null);
+    return statFile(pickedPath);
+  }
+
+  function uploadFileStream(opts) {
+    var o = opts || {};
+    var nodeReq = getNodeRequire();
+    if (!nodeReq || !o.filePath || !o.url) {
+      return Promise.reject(new Error('File upload is unavailable outside CEP Node runtime.'));
+    }
+    return new Promise(function (resolve, reject) {
+      var fs = nodeReq('fs');
+      var parsedUrl = new URL(o.url);
+      var mod = parsedUrl.protocol === 'http:' ? nodeReq('http') : nodeReq('https');
+      var headers = {
+        'Content-Type': o.contentType || 'application/octet-stream',
+        'Content-Length': String(o.sizeBytes || 0),
+      };
+      // Never forward the user's CrewCut API key to the external Bunny upload gateway.
+      if (o.apiKey && String(o.apiKey).trim()) {
+        headers['x-crewcut-api-key'] = String(o.apiKey).trim();
+      }
+      var req = mod.request(
+        {
+          protocol: parsedUrl.protocol,
+          hostname: parsedUrl.hostname,
+          port: parsedUrl.port || (parsedUrl.protocol === 'http:' ? 80 : 443),
+          path: parsedUrl.pathname + parsedUrl.search,
+          method: o.method || 'PUT',
+          headers: headers,
+        },
+        function (res) {
+          var chunks = [];
+          res.on('data', function (chunk) { chunks.push(chunk); });
+          res.on('end', function () {
+            var raw = Buffer.concat(chunks).toString('utf8');
+            var body = null;
+            try { body = JSON.parse(raw); } catch (_) {}
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              resolve(body || { success: true });
+            } else {
+              reject(new Error((body && body.error) || ('Upload failed (HTTP ' + res.statusCode + ')')));
+            }
+          });
+        }
+      );
+      req.on('error', reject);
+      var stream = fs.createReadStream(o.filePath);
+      stream.on('error', function (err) {
+        req.destroy();
+        reject(err);
+      });
+      stream.pipe(req);
+    });
+  }
+
   var exported = {
     getCepRuntime: getCepRuntime,
     getNodeRequire: getNodeRequire,
@@ -453,8 +678,13 @@
     saveConfig: saveConfig,
     openExternalUrl: openExternalUrl,
     copyText: copyText,
+    pickFileDialog: pickFileDialog,
+    uploadFileStream: uploadFileStream,
     getTempRenderPath: getTempRenderPath,
     statFile: statFile,
+    statFileAsync: statFileAsync,
+    isFileUnlockedAsync: isFileUnlockedAsync,
+    findH264PresetAsync: findH264PresetAsync,
     deleteFileSafe: deleteFileSafe,
     createNodeReadStream: createNodeReadStream,
     getNodeTus: getNodeTus,

@@ -51,8 +51,8 @@ test('api.signUpload sends expected payload and headers', async () => {
     title: 'Cut v2',
     sizeBytes: 1048576,
     folderId: 'fld-9',
-    isPremium: false,
     instantPlayback: true,
+    allowDownload: false,
     estimatedDurationSeconds: 43,
   });
 });
@@ -276,7 +276,7 @@ test('ExtendScript PPRO seek, AME status, and idempotent marker sync work under 
   const statusAfter = JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-42"))', ameCtx));
   assert.equal(statusAfter.data.status, 'complete');
 
-  // Without app.encoder.bind (CC 2019), wait for 4 consecutive identical non-zero polls
+  // Without app.encoder.bind (CC 2019), wait for 12 consecutive identical non-zero polls
   let mockFileSize = 1024;
   function GrowingFile(p) {
     this.fsName = p;
@@ -314,9 +314,9 @@ test('ExtendScript PPRO seek, AME status, and idempotent marker sync work under 
   vm.runInContext('__ccOk(__ccPproStartRender("C:/tmp/legacy.mp4", false))', legacyCtx);
   assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
   mockFileSize = 4096;
-  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
-  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
-  assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
+  for (let i = 0; i < 11; i++) {
+    assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
+  }
   assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'complete');
 });
 
@@ -373,12 +373,12 @@ test('ExtendScript AEFT seek and idempotent marker sync work under ES3 vm', () =
     { id: 'c10', author: 'Nina', text: 'Brighten logo', timecodeSeconds: 7.5 },
   ]);
   const sync1 = JSON.parse(vm.runInContext(`__ccOk(__ccAeftSyncMarkers(${commentsArg}))`, aeftCtx));
-  assert.deepEqual(sync1.data, { added: 1, skipped: 0 });
+  assert.deepEqual(sync1.data, { added: 1, skipped: 0, skippedGeneral: 0 });
   assert.equal(markerKeys[0].time, 7.5);
   assert.equal(markerKeys[0].value.chapter, 'Nina');
 
   const sync2 = JSON.parse(vm.runInContext(`__ccOk(__ccAeftSyncMarkers(${commentsArg}))`, aeftCtx));
-  assert.deepEqual(sync2.data, { added: 0, skipped: 1 });
+  assert.deepEqual(sync2.data, { added: 0, skipped: 1, skippedGeneral: 0 });
 
   // Test AEFT render template selection (.mp4 via H.264), skipping DONE/STOPPED RQ items, & restoring QUEUED items
   const RQItemStatus = { QUEUED: 2615, STOPPED: 2618, DONE: 2619, RENDERING: 2616 };

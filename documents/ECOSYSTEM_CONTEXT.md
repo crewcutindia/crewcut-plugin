@@ -28,7 +28,7 @@
   - `starter`: Library `799213` (`ccpzstarter1.crewcut.in`)
   - `plus`: Library `799214` (`ccpzplus1.crewcut.in`)
   - `studio`: Library `799215` (`ccpzstudio1.crewcut.in`)
-  - Standard encoding is used across all tiers (`rush_minutes = 0` at launch).
+  - Standard encoding is used across all tiers.
   - Bunny webhook endpoint: `https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1/bunny-webhook`.
 - **Payments & Accounting**: Razorpay INR checkout (with 2.36% gateway fee computed in `src/lib/plans.ts`), GST currently exempt/disabled under ₹20L threshold (`gstEnabled: false` in invoice config), sequential `CC/{FY}/{SEQ}` PDF invoices stored in private `invoices` bucket.
 - **Transactional Email**: Resend (`notifications@notifications.crewcut.in`, `feedback@...`, `uploads@...`).

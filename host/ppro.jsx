@@ -144,6 +144,7 @@ function __ccPproGetContext() {
     host: "PPRO",
     hostLabel: "Premiere Pro",
     appVersion: app && app.version ? String(app.version) : "",
+    appPath: app && app.path ? String(app.path) : "",
     hasProject: true,
     projectName: proj.name ? String(proj.name) : "Untitled Project",
     hasActiveItem: true,
@@ -155,6 +156,7 @@ function __ccPproGetContext() {
 var __ccPproJobs = __ccPproJobs || {};
 var __ccPproJobOrder = __ccPproJobOrder || [];
 var __ccPproEncoderBound = __ccPproEncoderBound || false;
+var __ccPproCachedPresetPath = __ccPproCachedPresetPath || "";
 
 function __ccPproScanPresetFolder(folderObj, depth, onlyCrewCut) {
   var entries;
@@ -225,6 +227,14 @@ function __ccPproScanPresetFolder(folderObj, depth, onlyCrewCut) {
 }
 
 function __ccPproFindH264Preset() {
+  if (__ccPproCachedPresetPath) {
+    try {
+      if (new File(__ccPproCachedPresetPath).exists) {
+        return __ccPproCachedPresetPath;
+      }
+    } catch (eCache) {}
+    __ccPproCachedPresetPath = "";
+  }
   var userCandidates = [];
   var sysCandidates = [];
   var appFolder = app && app.path ? new Folder(app.path) : null;
@@ -255,6 +265,7 @@ function __ccPproFindH264Preset() {
   for (i = 0; i < userCandidates.length; i++) {
     found = __ccPproScanPresetFolder(userCandidates[i], 0, true);
     if (found) {
+      __ccPproCachedPresetPath = found;
       return found;
     }
   }
@@ -283,6 +294,7 @@ function __ccPproFindH264Preset() {
   for (i = 0; i < sysCandidates.length; i++) {
     found = __ccPproScanPresetFolder(sysCandidates[i], 0, false);
     if (found) {
+      __ccPproCachedPresetPath = found;
       return found;
     }
   }
@@ -304,6 +316,9 @@ function __ccPproBindEncoderEvents() {
   if (!app || !app.encoder || typeof app.encoder.bind !== "function") {
     return;
   }
+
+  var completeBound = false;
+  var errorBound = false;
 
   try {
     app.encoder.bind("onEncoderJobComplete", function (jobID, outputFilePath) {
@@ -332,34 +347,24 @@ function __ccPproBindEncoderEvents() {
         }
       }
     });
-    __ccPproEncoderBound = true;
+    completeBound = true;
   } catch (eBind1) {}
 
   try {
     app.encoder.bind("onEncoderJobError", function (jobID, errorMessage) {
       var key = String(jobID || "");
-      var i;
-      var job;
-      if (__ccPproJobs[key]) {
-        if (__ccPproJobs[key].status !== "cancelled") {
-          __ccPproJobs[key].status = "error";
-          __ccPproJobs[key].error = String(errorMessage || "Adobe Media Encoder failed.");
-        }
-        return;
-      }
-      for (i = __ccPproJobOrder.length - 1; i >= 0; i--) {
-        job = __ccPproJobs[__ccPproJobOrder[i]];
-        if (job && job.status === "rendering") {
-          job.status = "error";
-          job.error = String(errorMessage || "Adobe Media Encoder failed.");
-          return;
-        }
+      if (__ccPproJobs[key] && __ccPproJobs[key].status !== "cancelled") {
+        __ccPproJobs[key].status = "error";
+        __ccPproJobs[key].error = String(errorMessage || "Adobe Media Encoder failed.");
       }
     });
+    errorBound = true;
   } catch (eBind2) {}
+
+  __ccPproEncoderBound = completeBound && errorBound;
 }
 
-function __ccPproStartRender(outputPath, workAreaOnly, targetId) {
+function __ccPproStartRender(outputPath, workAreaOnly, targetId, presetPathArg) {
   var proj = app && app.project ? app.project : null;
   var seq = __ccPproFindSequence(targetId);
   var presetPath;
@@ -375,10 +380,11 @@ function __ccPproStartRender(outputPath, workAreaOnly, targetId) {
     throw new Error("Adobe Media Encoder bridge is unavailable in this Premiere Pro session.");
   }
 
-  presetPath = __ccPproFindH264Preset();
+  presetPath = presetPathArg ? String(presetPathArg) : __ccPproFindH264Preset();
   if (!presetPath) {
     throw new Error("Could not locate an Adobe H.264 (.epr) preset. Use Browse/Drop to upload an exported file.");
   }
+  __ccPproCachedPresetPath = presetPath;
 
   outFile = new File(outputPath);
   if (outFile.parent && !outFile.parent.exists) {
@@ -432,23 +438,23 @@ function __ccPproGetRenderStatus(jobId) {
     throw new Error("Unknown Premiere Pro render job: " + key);
   }
 
-  outFile = new File(job.outputPath);
-  if (outFile && outFile.exists) {
-    fileExists = true;
-    try {
-      fileSize = Number(outFile.length || 0);
-    } catch (eLen) {}
-    /* Wait for onEncoderJobComplete whenever encoder events are bound; only
-       fall back to size stability on older hosts without app.encoder.bind. */
-    if (!__ccPproEncoderBound && job.status === "rendering" && fileSize > 0) {
-      if (fileSize === job.lastFileSize) {
-        job.stablePolls = (job.stablePolls || 0) + 1;
-        if (job.stablePolls >= 4) {
-          job.status = "complete";
+  if (!__ccPproEncoderBound) {
+    outFile = new File(job.outputPath);
+    if (outFile && outFile.exists) {
+      fileExists = true;
+      try {
+        fileSize = Number(outFile.length || 0);
+      } catch (eLen) {}
+      if (job.status === "rendering" && fileSize > 0) {
+        if (fileSize === job.lastFileSize) {
+          job.stablePolls = (job.stablePolls || 0) + 1;
+          if (job.stablePolls >= 12) {
+            job.status = "complete";
+          }
+        } else {
+          job.lastFileSize = fileSize;
+          job.stablePolls = 1;
         }
-      } else {
-        job.lastFileSize = fileSize;
-        job.stablePolls = 1;
       }
     }
   }
@@ -521,6 +527,7 @@ function __ccPproSyncMarkers(comments, targetId) {
   var mk;
   var added = 0;
   var skipped = 0;
+  var skippedGeneral = 0;
 
   if (!proj || !seq) {
     throw new Error("Open an active sequence in Premiere Pro to sync markers.");
@@ -552,26 +559,35 @@ function __ccPproSyncMarkers(comments, targetId) {
       skipped++;
       continue;
     }
+    if (item.timecodeSeconds === null || typeof item.timecodeSeconds === "undefined" || item.timecodeSeconds === "") {
+      skippedGeneral++;
+      continue;
+    }
 
     t = Number(item.timecodeSeconds);
     if (isNaN(t) || t < 0) {
-      t = 0;
+      skippedGeneral++;
+      continue;
     }
     if (timing.durationSeconds > 0 && t > timing.durationSeconds) {
       t = timing.durationSeconds;
     }
 
+    var hasVoice = Boolean(item.voiceNoteUrl || item.voice_note_url);
     var bodyText = String(item.text || item.body || "");
-    if (item.voiceNoteUrl) {
+    if (hasVoice) {
       bodyText = (bodyText ? bodyText + "\n" : "") + "[Voice Note in Review]";
+    }
+    if (item.imageUrls && item.imageUrls.length > 0) {
+      bodyText = (bodyText ? bodyText + "\n" : "") + "[" + item.imageUrls.length + (item.imageUrls.length === 1 ? " image" : " images") + " attached in Review]";
     }
 
     mk = markers.createMarker(timing.zeroSeconds + t);
-    mk.name = "CrewCut: " + String(item.author || item.authorName || "Client") + (item.voiceNoteUrl ? " [Voice]" : "");
+    mk.name = "CrewCut: " + String(item.author || item.authorName || "Client") + (hasVoice ? " [Voice]" : "");
     mk.comments = bodyText + "\n[cc:" + id + "]";
     existing[id] = true;
     added++;
   }
 
-  return { added: added, skipped: skipped };
+  return { added: added, skipped: skipped, skippedGeneral: skippedGeneral };
 }
