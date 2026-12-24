@@ -237,3 +237,101 @@ test('OTA updater applies newer valid update atomically, avoids loops, checks sh
   assert.equal(s3.files.has('/extension/client/app.js'), false);
   assert.match(s3.toasts[0].textContent, /requires reinstalling/);
 });
+
+test('stuck hybrid 1.0.5/1.0.8 OTA install gets reinstall prompt and friendly library-mismatch error', async () => {
+  const metadata = JSON.parse(fs.readFileSync(new URL('../client/version.json', import.meta.url), 'utf8'));
+
+  // 1. Simulate a 1.0.5 loader whose local version.json was overwritten to 1.0.8 pre-gate
+  const files = new Map([
+    ['/extension/client/version.json', JSON.stringify({ version: '1.0.8', changelog: 'Pre-gate' })],
+  ]);
+  const toasts = [];
+  const legacyLoader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8')
+    .replace("var LOCAL_VERSION = '1.0.8';", "var LOCAL_VERSION = '1.0.5';");
+  const nodeReq = (name) => {
+    if (name === 'path') return path.posix;
+    if (name === 'fs') return { readFileSync: (p) => files.get(p) };
+    throw new Error('Unexpected module: ' + name);
+  };
+  const loaderCtx = {
+    setTimeout: () => 0,
+    clearTimeout() {},
+    fetch: async () => ({ ok: true, json: async () => metadata }),
+    document: {
+      createElement: () => ({ style: {}, textContent: '', setAttribute() {}, appendChild() {}, addEventListener() {} }),
+      createTextNode: (t) => ({ textContent: t }),
+      body: { appendChild: (el) => toasts.push(el) },
+    },
+    window: { addEventListener() {}, location: { reload() {} } },
+    CrewCutCep: { getCepRuntime: () => ({ getSystemPath: () => '/extension' }), getNodeRequire: () => nodeReq, toFsPath: (p) => p },
+  };
+  vm.runInNewContext(legacyLoader, loaderCtx);
+  await loaderCtx.CrewCutUpdater.checkAndApplyUpdates();
+  assert.equal(loaderCtx.CrewCutUpdater.getStatus().state, 'reinstall');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0].textContent, /requires reinstalling/);
+
+  // 2. If app.js ever loads alongside an older api.js missing deleteComment, report a reinstall error
+  const elements = new Map();
+  const makeEl = (tag) => ({
+    tagName: tag || 'DIV', value: '', textContent: '', innerHTML: '', checked: false, hidden: false, disabled: false,
+    style: {}, options: [], children: [], listeners: {},
+    classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute() {}, removeAttribute() {},
+    addEventListener(evt, fn) { (this.listeners[evt] = this.listeners[evt] || []).push(fn); },
+    append(...c) { this.children.push(...c); this.options.push(...c); },
+    appendChild(c) { this.children.push(c); this.options.push(c); return c; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    focus() {},
+  });
+  const doc = {
+    body: makeEl('BODY'),
+    getElementById(id) { if (!elements.has(id)) elements.set(id, makeEl('DIV')); return elements.get(id); },
+    createElement(tag) { return makeEl(tag.toUpperCase()); },
+    createTextNode: (t) => ({ textContent: t }),
+    querySelector() { return makeEl('DIV'); },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+  const appCtx = {
+    URL, Set, Promise, setTimeout: () => 0, clearTimeout() {},
+    document: doc,
+    window: { addEventListener() {}, localStorage: { getItem: () => 'true', setItem() {} } },
+    localStorage: { getItem: () => 'true', setItem() {} },
+    CrewCutFormat: require('../client/lib/format.js'),
+    CrewCutApi: {
+      createApiClient: () => ({
+        getContext: async () => ({ user: { email: 'test@crewcut.in', plan: 'plus' }, folders: [], recentVideos: [{ id: 'v1', title: 'Cut 1', reviewToken: 'tok1' }] }),
+        getComments: async () => ({ comments: [{ id: 'c1', text: 'Hi', authorName: 'jiggs.dev', timecodeSeconds: 0, createdAt: new Date().toISOString() }] }),
+      }),
+    },
+    CrewCutCep: {
+      loadConfig: () => ({ apiKey: 'cc_live_0123456789abcdef', apiBaseUrl: 'https://example.supabase.co/functions/v1', appOrigin: 'https://app.crewcut.in', betaNoticeSeen: true }),
+      saveConfig: (c) => c,
+      getHostEnvironment: () => ({ inCep: true, host: 'AEFT', hostLabel: 'After Effects', appVersion: '24.4x47' }),
+      getHostContext: async () => ({ inCep: true, host: 'AEFT', hostLabel: 'After Effects', appVersion: '24.4x47', hasProject: false, items: [] }),
+    },
+    CrewCutUploader: { createUploader: () => ({}) },
+  };
+  vm.runInNewContext(
+    app.replace('  init();', '  root.__t = { setCut: function(c){ recentVideos=[c]; selectedCutId=c.id; }, load: loadCommentsForSelectedCut, mismatch: hasOutdatedLibraries }; init();'),
+    appCtx
+  );
+  for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(appCtx.__t.mismatch(), true);
+  assert.equal(elements.get('runtime-status').textContent, 'Reinstall latest package');
+  appCtx.__t.setCut({ id: 'v1', title: 'Cut 1', reviewToken: 'tok1' });
+  await appCtx.__t.load();
+  const findBtn = (node, text) => {
+    if (!node) return null;
+    if (node.tagName === 'BUTTON' && node.textContent === text) return node;
+    for (const c of node.children || []) { const r = findBtn(c, text); if (r) return r; }
+    return null;
+  };
+  const delBtn = findBtn(elements.get('comments-list'), 'Delete');
+  await delBtn.listeners.click[0]();
+  await delBtn.listeners.click[0]();
+  assert.match(elements.get('feedback-error').textContent, /Reinstall the latest CrewCut package/);
+  assert.doesNotMatch(elements.get('feedback-error').textContent, /is not a function/);
+});

@@ -1,11 +1,11 @@
 {
-  "version": "1.0.8",
+  "version": "1.0.9",
   "minLoaderVersion": "1.0.8",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-24T11:24:59Z",
-  "changelog": "Non-blocking AE export via Media Encoder, DaVinci Resolve parity, comment images/replies/deletes, direct Drive uploads, and no per-file/daily/25% upload caps.",
+  "publishedAt": "2026-12-24T11:45:45Z",
+  "changelog": "Flags stuck pre-1.0.8 OTA installs to reinstall the v1.0.8+ package and guards against outdated plugin libraries.",
   "sha256": {
-    "app.js": "507fc799fb35a2ec4fa0ec8ea3156f28b7794fb4d1b5851d0bec3a8ef2e85ee4",
+    "app.js": "650e27171675d3bbd1a982e3f909bdb4c49c026df6cab5ce8aac5756c9992ef1",
     "styles.css": "d2d8ab12006d018e945857927d290a16ffe2de5a1fea3e7ddf4956226da6c388"
   }
 }

@@ -4,7 +4,18 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.8';
+  var APP_VERSION = '1.0.9';
+  var REINSTALL_MSG = 'Older plugin libraries detected. Reinstall the latest CrewCut package from crewcut.in/downloads.';
+  var REQUIRED_API_METHODS = [
+    'replyComment',
+    'deleteComment',
+    'deleteVideo',
+    'getEncodingProgress',
+    'listFiles',
+    'getFileDownloadUrl',
+    'signProjectFileUpload',
+    'completeProjectFileUpload',
+  ];
   var FEEDBACK_FORM_URL = 'https://tally.so/r/0VQBBB';
   var BETA_NOTICE_STORAGE_KEY = 'crewcut_plugin_beta_notice_seen_v1';
 
@@ -149,6 +160,7 @@
   var currentActiveAudio = null;
   var currentActiveAudioBtn = null;
   var activeStatusText = '';
+  var outdatedLibs = false;
   var updaterStatus = {
     state: 'idle',
     version: APP_VERSION,
@@ -235,6 +247,20 @@
     });
   }
 
+  function hasOutdatedLibraries() {
+    var probe = makeClient();
+    for (var i = 0; i < REQUIRED_API_METHODS.length; i++) {
+      if (!probe || typeof probe[REQUIRED_API_METHODS[i]] !== 'function') return true;
+    }
+    return false;
+  }
+
+  function formatClientError(err, fallback) {
+    var msg = (err && err.message) || fallback;
+    if (outdatedLibs || /is not a function/.test(msg)) return REINSTALL_MSG;
+    return msg;
+  }
+
   function announce(message) {
     clearTimeout(announceTimer);
     el.announcer.textContent = '';
@@ -262,7 +288,7 @@
       : 'Preview';
     el.btnVersionInfo.textContent = 'v' + (updaterStatus.version || APP_VERSION) + ' · ' + hostTag;
 
-    var text = activeStatusText || updaterStatus.message || 'Ready';
+    var text = activeStatusText || (outdatedLibs ? 'Reinstall latest package' : '') || updaterStatus.message || 'Ready';
     el.runtimeStatus.textContent = text;
     var canReload = !activeStatusText && updaterStatus.state === 'updated';
     el.runtimeStatus.classList.toggle('is-actionable', canReload);
@@ -491,14 +517,14 @@
             var signed = await makeClient().getFileDownloadUrl(file.id);
             if (signed && signed.downloadUrl) Cep.openExternalUrl(signed.downloadUrl);
           } catch (err) {
-            setProjectFilesError((err && err.message) || 'Could not open file.');
+            setProjectFilesError(formatClientError(err, 'Could not open file.'));
           }
         });
         row.append(meta, dlBtn);
         el.projectFilesList.appendChild(row);
       });
     } catch (err) {
-      setProjectFilesError((err && err.message) || 'Could not load project files.');
+      setProjectFilesError(formatClientError(err, 'Could not load project files.'));
     }
   }
 
@@ -785,7 +811,7 @@
         replyForm.hidden = true;
         await loadCommentsForSelectedCut();
       } catch (err) {
-        setFeedbackError((err && err.message) || 'Could not post reply.');
+        setFeedbackError(formatClientError(err, 'Could not post reply.'));
       } finally {
         replySend.disabled = false;
       }
@@ -839,7 +865,7 @@
           await makeClient().deleteComment(comment.id);
           await loadCommentsForSelectedCut();
         } catch (err) {
-          setFeedbackError((err && err.message) || 'Could not delete comment.');
+          setFeedbackError(formatClientError(err, 'Could not delete comment.'));
           delBtn.disabled = false;
         }
       });
@@ -1678,7 +1704,7 @@
               renderStorage(refreshed.user);
             } catch (_) {}
           } catch (err) {
-            setFeedbackError((err && err.message) || 'Could not delete cut.');
+            setFeedbackError(formatClientError(err, 'Could not delete cut.'));
           } finally {
             el.btnFeedbackDeleteConfirm.disabled = false;
           }
@@ -1736,7 +1762,7 @@
             renderStorage(refreshed.user);
           } catch (_) {}
         } catch (err) {
-          setProjectFilesError((err && err.message) || 'Project file upload failed.');
+          setProjectFilesError(formatClientError(err, 'Project file upload failed.'));
         } finally {
           el.btnUploadProjectFile.disabled = false;
           el.btnUploadProjectFile.textContent = 'Upload file';
@@ -2121,6 +2147,8 @@
     bindEvents();
     bindSpotlightEffect();
     initClickSparks();
+
+    outdatedLibs = hasOutdatedLibraries();
 
     if (root.CrewCutUpdater && typeof root.CrewCutUpdater.onStatus === 'function') {
       root.CrewCutUpdater.onStatus(function (next) {
