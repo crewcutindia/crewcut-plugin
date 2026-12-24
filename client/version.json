@@ -1,5 +1,6 @@
 {
   "version": "1.0.8",
+  "minLoaderVersion": "1.0.8",
   "name": "CrewCut NLE Extension",
   "publishedAt": "2026-12-24T11:24:59Z",
   "changelog": "Non-blocking AE export via Media Encoder, DaVinci Resolve parity, comment images/replies/deletes, direct Drive uploads, and no per-file/daily/25% upload caps.",
