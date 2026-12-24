@@ -4,7 +4,7 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.9';
+  var APP_VERSION = '1.0.10';
   var REINSTALL_MSG = 'Older plugin libraries detected. Reinstall the latest CrewCut package from crewcut.in/downloads.';
   var REQUIRED_API_METHODS = [
     'replyComment',
@@ -63,6 +63,7 @@
     userAvatar: document.getElementById('user-avatar'),
     userEmail: document.getElementById('user-email'),
     userVerifiedBadge: document.getElementById('user-verified-badge'),
+    workspaceName: document.getElementById('workspace-name'),
     userPlanBadge: document.getElementById('user-plan-badge'),
     storageNumbers: document.getElementById('storage-numbers'),
     storageTrack: document.getElementById('storage-track'),
@@ -207,7 +208,7 @@
     return badge;
   }
 
-  function renderUserIdentity(user) {
+  function renderUserIdentity(user, workspace) {
     var username = displayUsername(user);
     var email = user && user.email ? String(user.email) : '';
     var initials = displayInitials(username, email);
@@ -232,11 +233,26 @@
     }
 
     if (el.userVerifiedBadge) {
-      var planId = String((user && user.plan) || '').toLowerCase().trim();
+      var planId = String((workspace && workspace.plan) || (user && user.plan) || '').toLowerCase().trim();
       var verified = user && typeof user.isVerified === 'boolean'
         ? user.isVerified
         : (planId === 'starter' || planId === 'plus' || planId === 'studio');
       el.userVerifiedBadge.hidden = !verified;
+    }
+
+    if (el.workspaceName) {
+      var wsName = workspace && typeof workspace.name === 'string' ? workspace.name.trim() : '';
+      var wsRole = workspace && typeof workspace.role === 'string' ? workspace.role.trim() : '';
+      if (wsName) {
+        var roleLabel = wsRole ? (wsRole.charAt(0).toUpperCase() + wsRole.slice(1)) : '';
+        el.workspaceName.textContent = roleLabel ? (wsName + ' · ' + roleLabel) : wsName;
+        el.workspaceName.title = roleLabel ? (wsName + ' (' + roleLabel + ')') : wsName;
+        el.workspaceName.hidden = false;
+      } else {
+        el.workspaceName.textContent = '';
+        el.workspaceName.title = '';
+        el.workspaceName.hidden = true;
+      }
     }
   }
 
@@ -1428,9 +1444,13 @@
     hasMoreVideos = Boolean(data.hasMoreVideos);
     nextVideosOffset = typeof data.nextOffset === 'number' ? data.nextOffset : null;
 
-    renderUserIdentity(data.user);
-    el.userPlanBadge.textContent = Format.formatPlanName(data.user && data.user.plan);
-    renderStorage(data.user);
+    var workspace = data.workspace || null;
+    var planSource = (workspace && workspace.plan) || (data.user && data.user.plan);
+    var storageSource = (workspace && typeof workspace.storageLimitBytes === 'number') ? workspace : data.user;
+
+    renderUserIdentity(data.user, workspace);
+    el.userPlanBadge.textContent = Format.formatPlanName(planSource);
+    renderStorage(storageSource);
     renderFolders(data.folders);
     renderCutSelector(data.recentVideos);
     showView('workspace');
@@ -1517,7 +1537,7 @@
 
       el.btnLinkAccount.disabled = true;
       el.btnLinkAccount.textContent = 'Linking...';
-      setActivityStatus('Linking account...');
+      setActivityStatus('Linking workspace...');
 
       try {
         await connectAndLoadContext(nextConfig);
@@ -1527,18 +1547,18 @@
           el.restrictedPlanBadge.textContent = Format.formatPlanName(err.planId);
           showView('restricted');
         } else {
-          setAuthServerError((err && err.message) || 'Could not link your CrewCut account.');
+          setAuthServerError((err && err.message) || 'Could not link your CrewCut workspace.');
         }
       } finally {
         el.btnLinkAccount.disabled = false;
-        el.btnLinkAccount.textContent = 'Link Account';
+        el.btnLinkAccount.textContent = 'Link Workspace';
         setActivityStatus('');
       }
     });
 
     el.btnOpenKeysPage.addEventListener('click', function () {
       var origin = appOrigin(el.appOriginInput.value || config.appOrigin);
-      Cep.openExternalUrl(origin + '/account#integrations');
+      Cep.openExternalUrl(origin + '/workspace#integrations');
     });
 
     el.btnComparePlans.addEventListener('click', function () {
@@ -1693,7 +1713,10 @@
           el.btnFeedbackDeleteConfirm.disabled = true;
           setFeedbackError('');
           try {
-            await makeClient().deleteVideo(cut.id);
+            var delRes = await makeClient().deleteVideo(cut.id);
+            if (delRes && delRes.success === false) {
+              throw new Error(delRes.message || 'You do not have permission to delete this cut, or it could not be deleted.');
+            }
             el.feedbackDeleteConfirm.hidden = true;
             recentVideos = recentVideos.filter(function (v) { return v.id !== cut.id; });
             selectedCutId = recentVideos.length ? recentVideos[0].id : '';
@@ -1701,7 +1724,7 @@
             await loadCommentsForSelectedCut();
             try {
               var refreshed = await makeClient().getContext();
-              renderStorage(refreshed.user);
+              renderStorage((refreshed.workspace && typeof refreshed.workspace.storageLimitBytes === 'number') ? refreshed.workspace : refreshed.user);
             } catch (_) {}
           } catch (err) {
             setFeedbackError(formatClientError(err, 'Could not delete cut.'));
@@ -1759,7 +1782,7 @@
           await loadProjectFilesForSelectedFolder();
           try {
             var refreshed = await client.getContext();
-            renderStorage(refreshed.user);
+            renderStorage((refreshed.workspace && typeof refreshed.workspace.storageLimitBytes === 'number') ? refreshed.workspace : refreshed.user);
           } catch (_) {}
         } catch (err) {
           setProjectFilesError(formatClientError(err, 'Project file upload failed.'));
@@ -2052,6 +2075,17 @@
       el.betaNotice = betaDialog;
     }
 
+    var authHeading = document.getElementById('auth-heading');
+    if (authHeading && /CrewCut account/i.test(authHeading.textContent || '')) {
+      authHeading.textContent = 'Link your CrewCut workspace';
+    }
+    var authCopy = document.getElementById('auth-card-copy') || (document.querySelector && document.querySelector('#view-auth .muted-copy'));
+    if (authCopy && /Account Settings/i.test(authCopy.textContent || '')) {
+      authCopy.textContent = 'Generate a workspace API key in Workspace Settings, then paste it here to connect your edit suite.';
+    }
+    if (el.btnLinkAccount && /^Link Account$/i.test((el.btnLinkAccount.textContent || '').trim())) {
+      el.btnLinkAccount.textContent = 'Link Workspace';
+    }
     var apiHint = document.getElementById('api-key-hint');
     if (apiHint && /Plus or Studio/i.test(apiHint.textContent || '')) {
       apiHint.textContent = 'Starts with ';
@@ -2059,7 +2093,7 @@
       code.className = 'mono';
       code.textContent = 'cc_live_';
       apiHint.appendChild(code);
-      apiHint.appendChild(document.createTextNode(' · Starter, Plus, or Studio plan'));
+      apiHint.appendChild(document.createTextNode(' · Paid workspace plan (Starter, Plus, or Studio)'));
     }
     var restrictedHeading = document.getElementById('restricted-heading');
     if (restrictedHeading && /Plus or Studio/i.test(restrictedHeading.textContent || '')) {
@@ -2067,7 +2101,7 @@
     }
     var restrictedCopy = document.getElementById('restricted-copy');
     if (restrictedCopy && /Plus \(75 GB\) and Studio/i.test(restrictedCopy.textContent || '')) {
-      restrictedCopy.textContent = 'The Adobe Premiere Pro and After Effects plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) plans.';
+      restrictedCopy.textContent = 'The Adobe Premiere Pro and After Effects plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) workspace plans.';
     }
     if (el.btnComparePlans && /Plus & Studio/i.test(el.btnComparePlans.textContent || '')) {
       el.btnComparePlans.textContent = 'Compare plans';
@@ -2099,6 +2133,27 @@
           nameRow.appendChild(badge);
           el.userVerifiedBadge = badge;
         }
+      }
+    }
+
+    if (el.userEmail && !el.workspaceName && el.userEmail.parentNode) {
+      var nameRowNode = el.userEmail.parentNode;
+      var wsEl = document.createElement('div');
+      wsEl.id = 'workspace-name';
+      wsEl.className = 'workspace-meta';
+      wsEl.hidden = true;
+      if (nameRowNode.classList && nameRowNode.classList.contains('user-name-row') && nameRowNode.parentNode) {
+        var identityParent = nameRowNode.parentNode;
+        if (identityParent.classList && identityParent.classList.contains('identity-text')) {
+          identityParent.appendChild(wsEl);
+        } else {
+          var textWrap = document.createElement('div');
+          textWrap.className = 'identity-text';
+          identityParent.insertBefore(textWrap, nameRowNode);
+          textWrap.appendChild(nameRowNode);
+          textWrap.appendChild(wsEl);
+        }
+        el.workspaceName = wsEl;
       }
     }
 

@@ -1,11 +1,11 @@
 {
-  "version": "1.0.9",
+  "version": "1.0.10",
   "minLoaderVersion": "1.0.8",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-24T11:45:45Z",
-  "changelog": "Flags stuck pre-1.0.8 OTA installs to reinstall the v1.0.8+ package and guards against outdated plugin libraries.",
+  "publishedAt": "2026-12-24T19:54:09Z",
+  "changelog": "Updates plugin UI, API key setup links (/workspace#integrations), DaVinci Resolve script, and docs for Team Workspaces, and fixes Member delete permission error handling.",
   "sha256": {
-    "app.js": "650e27171675d3bbd1a982e3f909bdb4c49c026df6cab5ce8aac5756c9992ef1",
-    "styles.css": "d2d8ab12006d018e945857927d290a16ffe2de5a1fea3e7ddf4956226da6c388"
+    "app.js": "b50a62c8fe66aff1c69294b169213f9b89a3b94db7d173f36878fabf42542962",
+    "styles.css": "c52031a623db9f93b215397ea4245f5e01af2d06aea6187ed2eb5f7de3a9e3a7"
   }
 }

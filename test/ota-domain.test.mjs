@@ -97,6 +97,9 @@ test('OTA app migrates settings, existing links, username display, UI patches, a
     append(...children) { this.options.push(...children); },
     appendChild(child) { this.options.push(child); },
   }, overrides);
+  elements.set('auth-heading', makeElement({ textContent: 'Link your CrewCut account' }));
+  elements.set('auth-card-copy', makeElement({ textContent: 'Generate an API key in Account Settings, then paste it here to connect your edit suite.' }));
+  elements.set('btn-link-account', makeElement({ textContent: 'Link Account' }));
   elements.set('api-key-hint', makeElement({ textContent: 'Starts with cc_live_ · Plus or Studio plan' }));
   elements.set('restricted-heading', makeElement({ textContent: 'Plus or Studio required' }));
   elements.set('restricted-copy', makeElement({ textContent: 'Included on Plus (75 GB) and Studio (150 GB) plans.' }));
@@ -166,22 +169,37 @@ test('OTA app migrates settings, existing links, username display, UI patches, a
     avatarUrl: 'https://lh3.googleusercontent.com/a/avatar.png',
     isVerified: true,
     plan: 'studio',
+  }, {
+    id: 'ws-1',
+    name: 'Neon Frame Studio',
+    role: 'admin',
+    plan: 'studio',
   });
   assert.equal(elements.get('user-email').textContent, 'ishh_yeahh');
   assert.equal(elements.get('user-verified-badge').hidden, false);
+  assert.equal(elements.get('workspace-name').hidden, false);
+  assert.equal(elements.get('workspace-name').textContent, 'Neon Frame Studio · Admin');
   assert.equal(elements.get('user-avatar').options[0].src, 'https://lh3.googleusercontent.com/a/avatar.png');
   assert.equal(elements.get('user-avatar').options[0].referrerPolicy, 'no-referrer');
 
   context.testFlows.identity({ name: 'Jane Doe', avatarUrl: 'javascript:alert(1)', isVerified: false, plan: 'free' });
   assert.equal(elements.get('user-avatar').textContent, 'JD');
   assert.equal(elements.get('user-verified-badge').hidden, true);
+  assert.equal(elements.get('workspace-name').hidden, true);
+  assert.equal(elements.get('workspace-name').textContent, '');
 
   // Legacy HTML copy patched in place by OTA app.js
   context.testFlows.patchUi();
+  assert.equal(elements.get('auth-heading').textContent, 'Link your CrewCut workspace');
+  assert.match(elements.get('auth-card-copy').textContent, /Workspace Settings/);
+  assert.equal(elements.get('btn-link-account').textContent, 'Link Workspace');
   assert.match(elements.get('api-key-hint').textContent || '', /Starts with/);
   assert.equal(elements.get('restricted-heading').textContent, 'Paid plan required');
-  assert.match(elements.get('restricted-copy').textContent, /Starter \(25 GB\), Plus \(75 GB\), and Studio \(150 GB\)/);
+  assert.match(elements.get('restricted-copy').textContent, /Starter \(25 GB\), Plus \(75 GB\), and Studio \(150 GB\) workspace plans/);
   assert.equal(elements.get('btn-compare-plans').textContent, 'Compare plans');
+  assert.match(html, /id="workspace-name"/);
+  assert.match(app, /\/workspace#integrations/);
+  assert.doesNotMatch(app, /\/account#integrations/);
 
   assert.equal(context.testFlows.config.appOrigin, 'https://app.crewcut.in');
   assert.equal(await context.testFlows.resolve({ reviewUrl: betaLink }), appLink);

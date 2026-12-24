@@ -49,9 +49,9 @@
         <!-- STATE 1: AUTH / LINK VIEW -->
         <section id="view-auth" class="surface-card auth-card" aria-labelledby="auth-heading">
           <div class="card-head">
-            <h1 id="auth-heading" class="view-title">Link your CrewCut account</h1>
-            <p class="muted-copy">
-              Generate an API key in Account Settings, then paste it here to connect your edit suite.
+            <h1 id="auth-heading" class="view-title">Link your CrewCut workspace</h1>
+            <p id="auth-card-copy" class="muted-copy">
+              Generate a workspace API key in Workspace Settings, then paste it here to connect your edit suite.
             </p>
           </div>
 
@@ -59,7 +59,7 @@
             <div class="field">
               <label for="api-key-input" class="field-label">CrewCut API key</label>
               <span id="api-key-hint" class="field-hint">
-                Starts with <code class="mono">cc_live_</code> · Starter, Plus, or Studio plan
+                Starts with <code class="mono">cc_live_</code> · Paid workspace plan (Starter, Plus, or Studio)
               </span>
               <div class="input-with-action">
                 <input
@@ -98,7 +98,7 @@
 
             <div class="action-row">
               <button type="submit" id="btn-link-account" class="btn btn-primary btn-full">
-                Link Account
+                Link Workspace
               </button>
               <button type="button" id="btn-open-keys-page" class="btn btn-secondary btn-full">
                 Get API Key in Browser
@@ -141,7 +141,7 @@
               <span id="restricted-plan-badge" class="status-pill">Free</span>
             </div>
             <p id="restricted-copy" class="muted-copy">
-              The Adobe Premiere Pro and After Effects plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) plans.
+              The Adobe Premiere Pro and After Effects plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) workspace plans.
             </p>
           </div>
 
@@ -169,14 +169,17 @@
                 <div id="user-avatar" class="user-avatar" aria-hidden="true">
                   <span id="user-avatar-initials">C</span>
                 </div>
-                <div class="user-name-row">
-                  <span id="user-email" class="user-email">Creator</span>
-                  <span id="user-verified-badge" class="verified-badge" role="img" aria-label="Verified user" title="Verified user" hidden>
-                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-                      <path fill="#0095F6" d="M12 0.8l2.7 1.5 3.1-.2 1.5 2.7 2.7 1.5-.2 3.1 1.5 2.7-1.5 2.7.2 3.1-2.7 1.5-1.5 2.7-3.1-.2-2.7 1.5-2.7-1.5-3.1.2-1.5-2.7-2.7-1.5.2-3.1L.7 12l1.5-2.7L2 6.2l2.7-1.5 1.5-2.7 3.1.2z" />
-                      <path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="m7.5 12.2 3 3 6-6.2" />
-                    </svg>
-                  </span>
+                <div class="identity-text">
+                  <div class="user-name-row">
+                    <span id="user-email" class="user-email">Creator</span>
+                    <span id="user-verified-badge" class="verified-badge" role="img" aria-label="Verified user" title="Verified user" hidden>
+                      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="#0095F6" d="M12 0.8l2.7 1.5 3.1-.2 1.5 2.7 2.7 1.5-.2 3.1 1.5 2.7-1.5 2.7.2 3.1-2.7 1.5-1.5 2.7-3.1-.2-2.7 1.5-2.7-1.5-3.1.2-1.5-2.7-2.7-1.5.2-3.1L.7 12l1.5-2.7L2 6.2l2.7-1.5 1.5-2.7 3.1.2z" />
+                        <path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="m7.5 12.2 3 3 6-6.2" />
+                      </svg>
+                    </span>
+                  </div>
+                  <div id="workspace-name" class="workspace-meta" hidden></div>
                 </div>
               </div>
               <span id="user-plan-badge" class="status-pill">Plus</span>
@@ -184,14 +187,14 @@
 
             <div class="storage-meter">
               <div class="row-between storage-head">
-                <span class="storage-label">Cloud storage</span>
+                <span class="storage-label">Workspace storage</span>
                 <span id="storage-numbers" class="mono tabular-nums storage-numbers">0 B / 75 GB</span>
               </div>
               <div
                 id="storage-track"
                 class="progress-track"
                 role="progressbar"
-                aria-label="Cloud storage usage"
+                aria-label="Workspace storage usage"
                 aria-valuemin="0"
                 aria-valuemax="100"
                 aria-valuenow="0"
@@ -415,7 +418,7 @@
           aria-controls="status-details"
           title="Show version and update details"
         >
-          v1.0.9
+          v1.0.10
         </button>
         <span id="runtime-status" class="footer-status" role="status" aria-live="polite">Ready</span>
       </footer>

@@ -679,11 +679,27 @@ select {
   object-fit: cover;
 }
 
+.identity-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
 .user-name-row {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
+}
+
+.workspace-meta {
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-email {

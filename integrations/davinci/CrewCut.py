@@ -578,7 +578,7 @@ def _run_workflow():
             ]),
             ui.LineEdit({"ID": "apiKey", "Text": state["apiKey"], "PlaceholderText": "CrewCut API key (cc_live_...)"}),
             ui.HGroup({}, [
-                ui.Button({"ID": "link", "Text": "Link / refresh account"}),
+                ui.Button({"ID": "link", "Text": "Link / refresh workspace"}),
                 ui.Label({"ID": "account", "Text": "Not linked", "WordWrap": True}),
             ]),
             ui.Label({"ID": "storage", "Text": "Storage: —"}),
@@ -707,7 +707,7 @@ def _run_workflow():
             return
         api_key = str(win.Find("apiKey").Text or "").strip()
         if not api_key:
-            set_status("Paste the CrewCut API key from Account, then link it.")
+            set_status("Paste a workspace API key from app.crewcut.in/workspace#integrations, then link it.")
             return
         set_busy(True)
 
@@ -729,13 +729,19 @@ def _run_workflow():
 
     def apply_context(value, append=False):
         user = value.get("user") or {}
+        workspace = value.get("workspace") or {}
         if value.get("apiKey"):
             state["apiKey"] = value["apiKey"]
-        used = int(user.get("storageUsedBytes") or 0)
-        limit = int(user.get("storageLimitBytes") or 0)
+        used_raw = workspace.get("storageUsedBytes") if workspace.get("storageUsedBytes") is not None else user.get("storageUsedBytes")
+        limit_raw = workspace.get("storageLimitBytes") if workspace.get("storageLimitBytes") is not None else user.get("storageLimitBytes")
+        used = int(used_raw or 0)
+        limit = int(limit_raw or 0)
         state["remainingBytes"] = max(0, limit - used) if limit > 0 else None
-        win.Find("storage").Text = "Storage: %s / %s (%s free)" % (
-            _format_bytes(used), _format_bytes(limit), _format_bytes(max(0, limit - used))
+        ws_name = str(workspace.get("name") or "").strip()
+        ws_role = str(workspace.get("role") or "").strip()
+        storage_prefix = "Workspace storage" if ws_name else "Storage"
+        win.Find("storage").Text = "%s: %s / %s (%s free)" % (
+            storage_prefix, _format_bytes(used), _format_bytes(limit), _format_bytes(max(0, limit - used))
         )
         if append:
             seen = {v.get("id") for v in state["cuts"]}
@@ -750,8 +756,14 @@ def _run_workflow():
         if value.get("progress"):
             state["encodingProgress"].update(value["progress"])
         render_cuts()
-        plan = str(user.get("plan") or "").title()
-        win.Find("account").Text = str(user.get("name") or user.get("email") or "Linked") + (" · " + plan if plan else "")
+        plan = str(workspace.get("plan") or user.get("plan") or "").title()
+        identity = str(user.get("name") or user.get("email") or "Linked")
+        parts = [identity]
+        if ws_name:
+            parts.append(ws_name + (" (" + ws_role.title() + ")" if ws_role else ""))
+        if plan:
+            parts.append(plan)
+        win.Find("account").Text = " · ".join(parts)
 
     def on_worker_signal(_event):
         while True:
@@ -770,7 +782,8 @@ def _run_workflow():
                 vkind = value.get("kind")
                 if vkind == "context":
                     apply_context(value, append=False)
-                    set_status("Account linked. Select a cut to load its comments.")
+                    ws_name = str((value.get("workspace") or {}).get("name") or "").strip()
+                    set_status(("Linked to " + ws_name + ". Select a cut to load its comments.") if ws_name else "Workspace linked. Select a cut to load its comments.")
                 elif vkind == "more-cuts":
                     apply_context(value, append=True)
                     set_status("Loaded %d cuts." % len(state["cuts"]))
@@ -822,6 +835,7 @@ def _run_workflow():
                 progress = {}
         return {
             "user": data.get("user") or {},
+            "workspace": data.get("workspace") or {},
             "folders": data.get("folders") or [],
             "videos": videos,
             "hasMoreVideos": bool(data.get("hasMoreVideos")),
@@ -884,7 +898,9 @@ def _run_workflow():
         video_id = cut.get("id")
 
         def work(api_key, _post):
-            call_video_delete(api_key, video_id)
+            result = call_video_delete(api_key, video_id)
+            if isinstance(result, dict) and result.get("success") is False:
+                raise CrewCutError(result.get("message") or "You do not have permission to delete this cut, or it could not be deleted.")
             return {"kind": "deleted-cut", "videoId": video_id}
         start_worker(work)
 

@@ -67,17 +67,20 @@ flowchart LR
 ## 3. Verified Backend API Contract (`Crewcut` Supabase Edge Functions)
 
 **Base URL (Current Production Project):** `https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1`  
-**Web App Origin:** Currently `https://beta.crewcut.in`; transitioning to `https://app.crewcut.in`. The plugin **must** store base URLs as configurable settings and always prefer `reviewUrl` returned by the backend rather than constructing review URLs from a hardcoded domain.
+**Web App Origin:** `https://app.crewcut.in` (legacy `https://beta.crewcut.in` URLs are migrated on the client). The plugin **must** store base URLs as configurable settings and always prefer `reviewUrl` returned by the backend rather than constructing review URLs from a hardcoded domain.
 
 ### 3.1 Authentication Header
-Every request uses the user's `cc_live_<48-hex>` key generated in `/account`:
+Every request uses a workspace-scoped `cc_live_<48-hex>` key bound to `(user, workspace)`, generated at `/workspace#integrations` (personal Account settings live at `/account`):
 - Preferred header: `x-crewcut-api-key: cc_live_...`
 - Also accepted by `nle-plugin` and `upload-sign`: `Authorization: Bearer cc_live_...`
 - CORS headers allowed on both functions include `authorization, x-client-info, apikey, content-type, x-crewcut-api-key`.
-- Plan enforcement: `starter`, `plus`, and `studio`; `free` receives HTTP `403`:
+- Workspace & membership enforcement:
+  - `401` if missing, invalid, revoked, or not scoped to a workspace (`"Unauthorized: CrewCut API key is not scoped to a workspace."`).
+  - `403` if the key owner is no longer a member of that workspace (`"Unauthorized: API key owner is no longer a member of this workspace."`).
+  - `403 nlePluginRestricted` if the workspace is not on an active `starter`, `plus`, or `studio` plan:
   ```json
   {
-    "error": "The Adobe Premiere Pro & After Effects plugin requires a Starter, Plus, or Studio plan.",
+    "error": "CrewCut editor plugins require an active Starter, Plus, or Studio plan.",
     "nlePluginRestricted": true,
     "planId": "free"
   }
@@ -98,12 +101,23 @@ Response (`200`):
     "id": "uuid",
     "email": "editor@example.com",
     "name": "editor",
+    "avatarUrl": "https://... or null",
+    "isVerified": true,
+    "plan": "plus",
+    "storageUsedBytes": 123456789,
+    "storageLimitBytes": 80530636800
+  },
+  "workspace": {
+    "id": "uuid",
+    "name": "Studio Name",
+    "avatarUrl": "https://... or null",
+    "role": "owner",
     "plan": "plus",
     "storageUsedBytes": 123456789,
     "storageLimitBytes": 80530636800
   },
   "folders": [
-    { "id": "uuid", "name": "Client Cuts", "created_at": "iso8601" }
+    { "id": "uuid", "name": "Client Cuts", "parent_id": null, "created_at": "iso8601" }
   ],
   "recentVideos": [
     {
@@ -114,13 +128,16 @@ Response (`200`):
       "status": "ready",
       "created_at": "iso8601",
       "folder_id": "uuid-or-null",
+      "reviewLinkStatus": "active",
       "reviewToken": "AbCdEf123",
-      "reviewUrl": "https://beta.crewcut.in/review/AbCdEf123"
+      "reviewUrl": "https://app.crewcut.in/review/AbCdEf123"
     }
-  ]
+  ],
+  "hasMoreVideos": false,
+  "nextOffset": null
 }
 ```
-*(Returns up to 20 most recent owner videos ordered by `created_at DESC`.)*
+*(Paginated via `limit` — default 50, max 100 — and `offset`, returning workspace-scoped videos ordered by `created_at DESC`.)*
 
 #### Action 2: `get-or-create-review-link`
 Request:
@@ -131,8 +148,9 @@ Response (`200`):
 ```json
 {
   "success": true,
+  "reviewLinkStatus": "active",
   "reviewToken": "AbCdEf123",
-  "reviewUrl": "https://beta.crewcut.in/review/AbCdEf123"
+  "reviewUrl": "https://app.crewcut.in/review/AbCdEf123"
 }
 ```
 
@@ -214,7 +232,11 @@ Response (`200`):
   "expiresAt": "iso8601"
 }
 ```
-*(Tier libraries verified in `Crewcut/supabase/functions/_shared/bunny.ts`: `free: 799212`, `starter: 799213`, `plus: 799214`, `studio: 799215`. Errors: `400` missing title or invalid `sizeBytes`, `401` invalid/revoked key, `403 nlePluginRestricted` with `planId`, `403 quotaExceeded` with `currentStorageGb` / `maxStorageGb` in GiB, `404` invalid/unowned `folderId`.)*
+*(Tier libraries verified in `Crewcut/supabase/functions/_shared/bunny.ts`: `free: 799212`, `starter: 799213`, `plus: 799214`, `studio: 799215`. Errors: `400` missing title or invalid `sizeBytes`, `401` invalid/revoked/unscoped key, `403 nlePluginRestricted` with `planId`, `403 quotaExceeded` with `currentStorageGb` / `maxStorageGb` in GiB, `403` if caller is not a member of the workspace or targets a different workspace, `404` invalid `folderId` outside the key's workspace.)*
+
+Role rules for mutations:
+- `nle-plugin` `delete-comment`: Owner & Admin only (HTTP `403`: `"Forbidden: Only workspace owners and admins can delete this comment."`).
+- `video-delete`: Owner & Admin can delete any video in the workspace; Member can delete only their own uploads (otherwise returns `success: false, deletedCount: 0, message: "No matching videos found"`).
 
 ### 3.4 Direct Bunny TUS Upload
 - Endpoint: `https://video.bunnycdn.com/tusupload`
@@ -238,9 +260,9 @@ Resolved & live smoke-tested on Supabase `sobbjbnalljbqifzcqcf` (`nle-plugin` v5
    - `nle-plugin` v5 adds `action: "mark-uploaded"` (`'uploading'` -> `'processing'`, idempotent against `bunny-webhook`).
    - **Remaining manual check**: Confirm in the Bunny Stream dashboard that libraries `799213` (Starter), `799214` (Plus), and `799215` (Studio) all have `WebhookUrl` set to `https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1/bunny-webhook` so `'processing'` transitions to `'ready'`.
 4. **Origin Cutover (`beta.crewcut.in` -> `app.crewcut.in`)**:
-   - Both functions strip trailing slashes on `APP_ORIGIN` (currently defaulting to `https://beta.crewcut.in`). Keep the plugin's web/API base URL configurable and prefer backend-returned `reviewUrl`.
-5. **`get-context` Video Limit**:
-   - `nle-plugin` `get-context` returns up to 20 `recentVideos` with no search/pagination parameter (sufficient for v1; track if editors ask for deeper history).
+   - Both `nle-plugin` and `upload-sign` default `APP_ORIGIN` to `https://app.crewcut.in` and strip trailing slashes. The plugin keeps web/API base URLs configurable, migrates legacy `https://beta.crewcut.in` URLs to `https://app.crewcut.in`, and prefers backend-returned `reviewUrl`.
+5. **`get-context` Video Pagination**:
+   - `nle-plugin` `get-context` supports `limit` (default 50, max 100) and `offset`, returning `hasMoreVideos` and `nextOffset`.
 
 ---
 

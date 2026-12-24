@@ -36,7 +36,7 @@ Across the CrewCut ecosystem:
 | `--border` | `#27272A` | Primary card borders, section hairlines |
 | `--divider` | `#343438` | Control borders, subtle dividers, scrollbar thumb |
 | `--focus` | `#C7C7CC` | `2px solid` keyboard focus ring (`outline-offset: 2px`) |
-| `--action` | `#F4F4F5` | Primary CTA background (`Render & Upload`, `Link Account`, `Sync Markers`) |
+| `--action` | `#F4F4F5` | Primary CTA background (`Render & Upload`, `Link Workspace`, `Sync Markers`) |
 | `--action-hover` | `#DEDEE2` | Primary CTA hover fill |
 | `--action-text` | `#111113` | Text on primary filled buttons |
 
@@ -84,18 +84,19 @@ Adobe CEP panels are typically docked in sidebars **`280px–400px` wide**. Web-
 ### State 1: Unlinked / Onboarding View
 - Centered compact card (`#1B1B1E`, `1px solid #27272A`) inside `#111113` canvas.
 - Grayscale CrewCut logo + `"CrewCut"` wordmark + host badge (`Premiere Pro` or `After Effects`).
-- Plain-language 2-step cue: Generate key in `Account Settings > Adobe NLE Plugin` -> paste `cc_live_...` below.
-- Monospace password/text input + **Link Account** (`#F4F4F5` fill, `#111113` text).
+- Plain-language 2-step cue: Generate a workspace API key in `Workspace Settings > Integrations` (`app.crewcut.in/workspace#integrations`) -> paste `cc_live_...` below.
+- Monospace password/text input + **Link Workspace** (`#F4F4F5` fill, `#111113` text).
 - Inline error banner on `401`, or upgrade CTA card on `403 nlePluginRestricted`.
 
-### State 2: Plan-Restricted View (`Free` Key)
-- Header still shows connected email + `Unlink`.
-- Calm monochrome lock card: `"Paid plan required"` with concise bullet summary (Starter 25 GB, Plus 75 GB, Studio 150 GB, direct render & upload, timeline marker sync) and **Compare plans** button opening `{appOrigin}/billing/pricing`.
+### State 2: Plan-Restricted View (`Free` Workspace Key)
+- Header still shows Unlink / Switch API Key.
+- Calm monochrome lock card: `"Paid plan required"` with concise bullet summary (Starter 25 GB, Plus 75 GB, Studio 150 GB workspace plans, unlimited users & projects, direct render & upload, timeline marker sync) and **Compare plans** button opening `{appOrigin}/billing/pricing`.
 
 ### State 3: Linked Main Workspace
 - **Top Bar (Compact `44px`)**:
   - Left: CrewCut grayscale logo + host context pill (`PPRO` / `AEFT`).
-  - Right: Storage compact readout (`18.4 / 75 GB`), Refresh button, Account menu / Unlink.
+  - Right: Refresh button, Settings, and Unlink.
+- **Summary Card**: User identity + optional active workspace name/role (`workspace.name · Role`), workspace plan badge (`Starter` / `Plus` / `Studio`), and workspace storage bar (`used / total`).
 - **Segmented 2-Tab Switcher**:
   1. **Upload** (`Export & Share`)
   2. **Feedback** (`Comments & Markers`)

@@ -4,7 +4,7 @@ This package is a Python workflow integration script for DaVinci Resolve Studio.
 
 ## What it does
 
-- Links a CrewCut account using an API key.
+- Links a CrewCut workspace using a workspace-scoped API key.
 - Lists recent cuts and loads their timestamped comments.
 - Moves the Resolve playhead to a selected comment.
 - Adds CrewCut comments as timeline markers and skips markers already synced.
@@ -19,7 +19,7 @@ The script does not render the timeline. Export the video from Resolve’s Deliv
 2. Extract this ZIP.
 3. Run `Install-CrewCutResolve.ps1` from PowerShell. Creating the shared Blackmagic folder may require administrator permission.
 4. Start Resolve Studio and choose **Workspace → Workflow Integrations → CrewCut**.
-5. Paste your CrewCut API key from Account and link it.
+5. Generate a workspace API key at [app.crewcut.in/workspace#integrations](https://app.crewcut.in/workspace#integrations) (personal Account settings live at `/account`), paste it into the panel, and link it.
 
 To remove it, close Resolve and run `Uninstall-CrewCutResolve.ps1`.
 

@@ -3,7 +3,7 @@
 **Date:** 2026-11-11  
 **Status:** Context Locked (Pre-Code)  
 **Target Hosts:** Adobe Premiere Pro & Adobe After Effects (CEP Extension: `Window > Extensions > CrewCut`)  
-**Parent App:** CrewCut (`https://beta.crewcut.in` -> future `https://app.crewcut.in`)
+**Parent App:** CrewCut (`https://app.crewcut.in`)
 
 ---
 
@@ -17,12 +17,13 @@ Give video editors and motion designers working inside Adobe Premiere Pro and Af
 
 ### 2.1 Audience
 - Commercial video editors, agency editors, and motion designers in India using Premiere Pro (`PPRO`) and After Effects (`AEFT`) to deliver cuts for client review.
-- Consistent with `Crewcut` PRD v3: **one account type** (no team roles, seats, or client accounts).
+- CrewCut uses **Team Workspaces** with **unlimited users & projects** per workspace.
+- Roles inside each workspace: **Owner** and **Admin** can manage all workspace media and delete comments; **Member** can upload, view, share, comment, and delete only their own uploads.
 
-### 2.2 Plan Access Gate (Verified in `Crewcut` Migration `20261114003000` & `src/lib/plans.ts`)
-Access to API key generation (`public.api_keys`) and the `nle-plugin` / `upload-sign` API-key endpoints is included on **Starter**, **Plus**, and **Studio**:
+### 2.2 Plan Access Gate (Per Workspace — Verified in `Crewcut/src/lib/plans.ts`)
+Access to workspace-scoped API keys (`public.api_keys`, bound to `(user, workspace)`) and the `nle-plugin` / `upload-sign` API-key endpoints is included on **Starter**, **Plus**, and **Studio** workspaces:
 
-| Plan | Monthly (INR) | Yearly (INR) | Active Cloud Storage | Silent Delivery Cap (Backend Only) | Max Playback | NLE Plugin Access |
+| Plan (per workspace, unlimited users & projects) | Monthly (INR) | Yearly (INR) | Active Workspace Storage | Silent Delivery Cap (Backend Only) | Max Playback | NLE Plugin Access |
 |---|---:|---:|---:|---:|---|---|
 | **Free** | ₹0 | ₹0 | 5 GB | 10 GB | 1080p Full HD | Blocked (`403`) |
 | **Starter** | ₹199 | ₹1,999 | 25 GB | 50 GB | 1080p Full HD | **Included** |
@@ -30,19 +31,19 @@ Access to API key generation (`public.api_keys`) and the `nle-plugin` / `upload-
 | **Studio** | ₹999 | ₹9,999 | 150 GB | 300 GB | 4K Ultra HD | **Included** |
 
 - **Never display** the silent delivery cap (`10 / 50 / 150 / 300 GB`), Bunny Stream internals, or TUS jargon inside the plugin UI.
-- If a linked user downgrades to Free (HTTP `403`, `nlePluginRestricted: true`), the plugin displays a clear monochrome lock card explaining that a paid plan (Starter, Plus, or Studio) is required with an external link to `/billing/pricing`.
+- If a linked workspace downgrades to Free or its paid cycle expires (HTTP `403`, `nlePluginRestricted: true`), the plugin displays a clear monochrome lock card explaining that a paid workspace plan (Starter, Plus, or Studio) is required with an external link to `/billing/pricing`.
 
 ---
 
 ## 3. Core User Flows (v1 Scope)
 
-### Flow A: Account Linking (API Key Auth)
-1. Editor opens `/account` -> **Adobe NLE Plugin & API Keys** -> clicks **Generate Key** (creates a `cc_live_...` secret key once; stored SHA-256 hashed in `public.api_keys`).
+### Flow A: Workspace Linking (API Key Auth)
+1. Editor opens `/workspace#integrations` (personal Account settings live at `/account`) -> generates a workspace-scoped `cc_live_...` secret key bound to `(user, workspace)` (shown once; stored SHA-256 hashed in `public.api_keys`).
 2. Inside Premiere Pro or After Effects, editor opens `Window > Extensions > CrewCut`.
-3. Editor pastes their `cc_live_...` key and clicks **Link Account**.
+3. Editor pastes their `cc_live_...` key and clicks **Link Workspace**.
 4. Plugin calls `nle-plugin` (`action: "get-context"`), stores the key securely on the local machine, and displays:
-   - Account email, active plan badge (`Starter` / `Plus` / `Studio`), and storage bar (`used / total`).
-   - Available single-level folders and recent cuts.
+   - User identity, active workspace name and role (`Owner` / `Admin` / `Member`) when returned, workspace plan badge (`Starter` / `Plus` / `Studio`), and workspace storage bar (`used / total`).
+   - Available workspace folders and recent cuts.
 5. Editor can **Unlink / Switch Key** anytime from the panel header/settings.
 
 ### Flow B: One-Click Render & Upload (Plus Local File Fallback)
@@ -52,7 +53,7 @@ Access to API key generation (`public.api_keys`) and the `nle-plugin` / `upload-
 2. **Upload Metadata**:
    - Video title (defaults to sequence/comp name or filename without extension).
    - Destination folder dropdown (`All Videos (Root)` or any existing single-level folder from `get-context`).
-   - Pre-flight quota check against remaining account storage before rendering/uploading.
+   - Pre-flight quota check against remaining workspace storage before rendering/uploading.
 3. **Render & Resumable TUS Upload**:
    - Clicking **Render & Upload** renders an H.264 `.mp4` (via Adobe Media Encoder / AE Render Queue) to a managed temporary path, shows render progress, then immediately streams 5 MB TUS chunks directly to Bunny Stream (`https://video.bunnycdn.com/tusupload`) using signed headers from `upload-sign`.
    - Supports Pause, Resume, and Cancel during upload. Cleans up temporary rendered files after upload succeeds or is canceled.
@@ -82,7 +83,8 @@ Per `Crewcut` PRD v3 + Ponytail discipline, the following are **excluded from v1
 - **In-panel comment replying or comment deletion** (editor replies/deletes on the web app; `comment-reply` only accepts Supabase user JWT today).
 - **Creating, renaming, or deleting folders inside the plugin** (managed on the web library; `nle-plugin` is read-only for folders).
 - **UXP dual-runtime build** (CEP covers both Premiere Pro and After Effects in one codebase).
-- **Frame-drawing / canvas annotations**, **video version stacks**, **team seats / roles**.
+- **Frame-drawing / canvas annotations** and **video version stacks**.
+- **Workspace creation and team member management** (managed on the web app at `/workspace`).
 - **Custom built-in FFmpeg/transcoder binaries** (use Adobe Media Encoder / After Effects native H.264 render).
 
 ---
@@ -92,7 +94,7 @@ Per `Crewcut` PRD v3 + Ponytail discipline, the following are **excluded from v1
 | Condition | Expected Panel Behavior |
 |---|---|
 | Invalid or revoked `cc_live_...` key (`401`) | Inline error below key input; allow re-entry without losing local state. |
-| Free account key (`403 nlePluginRestricted`) | Show monochrome upgrade notice naming Starter / Plus / Studio plans + link to `/billing/pricing`. |
+| Free workspace key (`403 nlePluginRestricted`) | Show monochrome upgrade notice naming Starter / Plus / Studio workspace plans + link to `/billing/pricing`. |
 | Storage quota exceeded (`403 quotaExceeded` or pre-flight fail) | Block upload before transfer, show used vs quota and link to `/billing/addon` or `/billing/pricing`. |
 | No open project / no active sequence or comp | Disable "Render & Upload" / "Sync Markers" with plain guidance; keep "Upload Local File" and comment browsing usable. |
 | Network drop mid-upload | Pause/retry automatically via `tus-js-client` exponential backoff; preserve manual Retry/Cancel. |

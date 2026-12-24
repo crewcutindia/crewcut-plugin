@@ -19,7 +19,7 @@ Blackmagic's support page lists Resolve 21.2.2 as the current update on the revi
 
 **Practical policy:** certify the latest shipping Resolve 21 patch on Studio, for each desktop OS and CPU architecture CrewCut actually packages and tests. Add the latest 20.x build only if it remains in the release test matrix. Treat older builds and Resolve for iPad as unsupported unless a separate verified integration path is added. The public desktop plug-in documentation does not establish iPad plug-in support.
 
-The Windows development preview uses Blackmagic's Python workflow-script route. It accepts an already-rendered MP4/MOV, links a CrewCut account, loads review comments, seeks the timeline, and syncs markers. It has not been opened in Resolve and has no certified host-version range.
+The Windows development preview uses Blackmagic's Python workflow-script route. It accepts an already-rendered MP4/MOV, links a CrewCut workspace, loads review comments, seeks the timeline, and syncs markers. It has not been opened in Resolve and has no certified host-version range.
 
 ## Final Cut Pro
 

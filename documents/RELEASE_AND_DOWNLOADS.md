@@ -8,7 +8,7 @@ Each editor integration ships as its own package because Adobe, DaVinci Resolve,
 2. Create the platform package and sign it where the platform requires signing.
 3. Publish a versioned GitHub Release with the installer, a short install guide, and a SHA-256 checksum for each file.
 4. Add the release link and tested host versions to [crewcut.in/downloads](https://crewcut.in/downloads).
-5. Keep the account page and help guide pointed at that same download page.
+5. Keep the workspace integrations settings (`/workspace#integrations`), personal account page (`/account`), and help guide pointed at that same download page.
 
 The website should only show a download button after a real installer has been published. A source ZIP or unsigned archive is not an installer.
 

@@ -308,6 +308,63 @@ class ResolveScriptTests(unittest.TestCase):
         self.assertNotIn("x-crewcut-api-key", seen[1][2])
         self.assertIn("action=upload-complete", seen[2][0])
 
+    def test_workspace_context_display_fallback_and_delete_cut_permission_error(self):
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+
+        ws_ctx = {
+            "user": {"name": "Aarav", "email": "aarav@crewcut.in", "plan": "free", "storageUsedBytes": 0, "storageLimitBytes": 0},
+            "workspace": {
+                "id": "ws-1",
+                "name": "Pixel Forge",
+                "role": "member",
+                "plan": "studio",
+                "storageUsedBytes": 1024,
+                "storageLimitBytes": 1024 * 1024,
+            },
+            "recentVideos": [{"id": "v-other", "title": "Other cut", "status": "ready"}],
+        }
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", return_value=ws_ctx),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+
+        self.assertEqual(win.Find("account").Text, "Aarav · Pixel Forge (Member) · Studio")
+        self.assertTrue(win.Find("storage").Text.startswith("Workspace storage:"))
+        self.assertIn("Linked to Pixel Forge", win.Find("status").Text)
+
+        # Member deleting another user's video gets success=False and keeps the cut listed
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(
+                self.mod,
+                "call_video_delete",
+                return_value={"success": False, "deletedCount": 0, "message": "No matching videos found"},
+            ),
+        ):
+            win.On.deleteCut.Clicked(None)
+            win.On.deleteCut.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+        self.assertEqual(len(win.Find("cuts").items), 1)
+        self.assertIn("No matching videos found", win.Find("status").Text)
+
+        # Legacy payload omitting workspace falls back cleanly to user info
+        legacy_ctx = {
+            "user": {"email": "ed@crewcut.in", "plan": "plus", "storageUsedBytes": 512, "storageLimitBytes": 2048},
+            "recentVideos": [],
+        }
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", return_value=legacy_ctx),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+        self.assertEqual(win.Find("account").Text, "ed@crewcut.in · Plus")
+        self.assertTrue(win.Find("storage").Text.startswith("Storage:"))
+        self.assertIn("Workspace linked.", win.Find("status").Text)
+
 
 if __name__ == "__main__":
     unittest.main()
