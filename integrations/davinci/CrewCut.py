@@ -26,7 +26,7 @@ API_BASE_URL = "https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1"
 CHUNK_SIZE = 5 * 1024 * 1024
 _TUS_RETRY_DELAYS = (0, 1, 3, 5, 10, 20)
 PLUGIN_LABEL = "CrewCut for DaVinci Resolve Studio"
-PLUGIN_VERSION = "0.2.1"
+PLUGIN_VERSION = "0.2.2"
 FEEDBACK_FORM_URL = "https://tally.so/r/0VQBBB"
 _CONFIG_LOCK = threading.Lock()
 

@@ -4,7 +4,7 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.10';
+  var APP_VERSION = '1.0.11';
   var REINSTALL_MSG = 'Older plugin libraries detected. Reinstall the latest CrewCut package from crewcut.in/downloads.';
   var REQUIRED_API_METHODS = [
     'replyComment',

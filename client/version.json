@@ -1,11 +1,11 @@
 {
-  "version": "1.0.10",
+  "version": "1.0.11",
   "minLoaderVersion": "1.0.8",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-24T19:54:09Z",
-  "changelog": "Updates plugin UI, API key setup links (/workspace#integrations), DaVinci Resolve script, and docs for Team Workspaces, and fixes Member delete permission error handling.",
+  "publishedAt": "2026-12-25T10:24:36Z",
+  "changelog": "Fixes unlink/stale selection state, marker sync accuracy, AME cancel/timeout handling, workspace zero-limit quota fallback, upload timeouts, CSXS/a11y/narrow-panel polish, and updates beta notice copy. (New full package also includes host, bridge, API, and loader hardening.)",
   "sha256": {
-    "app.js": "1d2b8b2378864826fb85e799921978495056d1745462b5731e11a1cf929ca5fc",
+    "app.js": "3d4e6bece29f16e7141b6deb8aa41c70e73590736410ad8142c416ba4e1fc3ce",
     "styles.css": "c3092dd410f62faaab2ec2041b65ec3e25af2fbe3fd117815f278f759da0fb28"
   }
 }
