@@ -112,7 +112,7 @@ select {
   font-feature-settings: "tnum" 1;
 }
 
-.visually-hidden:where(:not(:focus-within, :active)) {
+.visually-hidden:not(:focus-within):not(:active) {
   position: absolute !important;
   clip-path: inset(50%) !important;
   overflow: hidden !important;
@@ -415,12 +415,6 @@ select {
   color: var(--text-secondary);
 }
 
-.muted-mono {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
 .row-between {
   display: flex;
   align-items: center;
@@ -505,7 +499,11 @@ select {
   background: var(--surface-raised);
 }
 
-:is(:user-invalid, .user-invalid-fallback) {
+:user-invalid {
+  border-color: var(--status-critical);
+}
+
+.user-invalid-fallback {
   border-color: var(--status-critical);
 }
 
@@ -514,11 +512,18 @@ select {
   color: var(--status-critical);
 }
 
+.compact-card > .row-between:not(.summary-identity),
+.storage-head,
+.storage-foot {
+  flex-wrap: wrap;
+}
+
 .alert-box {
   padding: 10px 12px;
   border-radius: var(--radius-md);
   font-size: 12px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .alert-error {
@@ -749,12 +754,6 @@ select {
   color: var(--status-ready-text);
 }
 
-.status-pill.is-failed {
-  background: var(--status-critical-bg);
-  border-color: var(--status-critical-border);
-  color: var(--status-critical);
-}
-
 .storage-meter {
   display: flex;
   flex-direction: column;
@@ -875,6 +874,7 @@ select {
 .source-meta {
   font-size: 12px;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .cut-title {
@@ -1201,6 +1201,7 @@ select {
 
 .voice-track {
   flex: 1;
+  min-width: 0;
   height: 4px;
   border-radius: 9999px;
   background: var(--surface-raised);
@@ -1228,6 +1229,7 @@ select {
 
 .comment-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1288,7 +1290,8 @@ select {
 }
 
 .comment-link-btn {
-  padding: 0;
+  min-height: 24px;
+  padding: 0 4px;
   border: 0;
   background: transparent;
   color: var(--text-secondary);
@@ -1315,6 +1318,7 @@ select {
 
 .inline-confirm-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1340,6 +1344,10 @@ select {
   border: 1px solid var(--border);
   background: var(--canvas);
   min-inline-size: 0;
+}
+
+.project-file-row > .btn-ghost-sm {
+  flex-shrink: 0;
 }
 
 .project-file-meta {
@@ -1484,8 +1492,9 @@ select {
 /* OTA Update Toast */
 .update-toast {
   position: fixed;
-  bottom: 14px;
-  right: 14px;
+  bottom: 38px;
+  right: 12px;
+  max-width: calc(100vw - 24px);
   z-index: 1000;
   padding: 8px 14px;
   border-radius: var(--radius-md);
@@ -1493,6 +1502,7 @@ select {
   border: 1px solid var(--border);
   font-size: 11px;
   font-weight: 600;
+  overflow-wrap: anywhere;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
   animation: cc-fade-slide 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }

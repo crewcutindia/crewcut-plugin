@@ -5,15 +5,22 @@
   var DEFAULT_APP_ORIGIN = 'https://app.crewcut.in';
 
   function migrateAppUrl(value) {
-    if (typeof value !== 'string') return value;
+    if (typeof value !== 'string') return '';
+    var trimmed = value.trim();
+    if (!trimmed) return '';
     try {
-      var url = new URL(value);
+      var url = new URL(trimmed);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        return '';
+      }
       if (url.origin === 'https://beta.crewcut.in') {
         url.hostname = 'app.crewcut.in';
         return url.href;
       }
-    } catch (_) {}
-    return value;
+      return value;
+    } catch (_) {
+      return '';
+    }
   }
 
   /* ES5-compatible error subclass – CEF/Chromium <55 (CC 2017–2018) does
@@ -55,7 +62,7 @@
       }
 
       var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
+      var timer = null;
 
       var headers = { 'x-crewcut-api-key': trimmedKey };
       var fetchInit = {
@@ -71,8 +78,30 @@
       var res;
       var data = null;
       try {
-        res = await fetchImpl(baseUrl + '/' + fnName + (o.query || ''), fetchInit);
-        data = await res.json().catch(function () { return null; });
+        var requestPromise = (async function () {
+          var response = await fetchImpl(baseUrl + '/' + fnName + (o.query || ''), fetchInit);
+          var jsonData = await response.json().catch(function () { return null; });
+          return { res: response, data: jsonData };
+        })();
+        if (controller) {
+          timer = setTimeout(function () { controller.abort(); }, timeoutMs);
+          var outcome = await requestPromise;
+          res = outcome.res;
+          data = outcome.data;
+        } else {
+          // CSXS 9 / Chromium 61 lacks AbortController; race against a timer so calls cannot hang.
+          var timeoutPromise = new Promise(function (_, reject) {
+            timer = setTimeout(function () {
+              var abortErr = new Error('Request timed out.');
+              abortErr.name = 'AbortError';
+              reject(abortErr);
+            }, timeoutMs);
+          });
+          requestPromise.catch(function () {});
+          var raced = await Promise.race([requestPromise, timeoutPromise]);
+          res = raced.res;
+          data = raced.data;
+        }
       } catch (err) {
         if (err && err.name === 'AbortError') {
           throw new CrewCutApiError('Request timed out contacting CrewCut.', {

@@ -215,6 +215,7 @@
                 role="tab"
                 id="tab-upload"
                 aria-selected="true"
+                aria-controls="panel-upload"
                 tabindex="0"
                 class="tab-btn"
               >
@@ -225,6 +226,7 @@
                 role="tab"
                 id="tab-feedback"
                 aria-selected="false"
+                aria-controls="panel-feedback"
                 tabindex="-1"
                 class="tab-btn"
               >
@@ -376,13 +378,13 @@
                     <div class="cut-actions">
                       <button type="button" id="btn-feedback-copy" class="btn btn-ghost-sm">Copy Link</button>
                       <button type="button" id="btn-feedback-open" class="btn btn-ghost-sm">Open</button>
-                      <button type="button" id="btn-feedback-delete" class="btn btn-ghost-sm btn-danger-ghost">Delete</button>
+                      <button type="button" id="btn-feedback-delete" class="btn btn-ghost-sm btn-danger-ghost" aria-expanded="false" aria-controls="feedback-delete-confirm">Delete</button>
                       <button type="button" id="btn-sync-markers" class="btn btn-secondary btn-sync">
                         Sync Markers
                       </button>
                     </div>
 
-                    <div id="feedback-delete-confirm" class="inline-confirm-bar" hidden>
+                    <div id="feedback-delete-confirm" class="inline-confirm-bar" role="group" aria-label="Confirm cut deletion" hidden>
                       <span class="muted-copy">Delete this cut permanently?</span>
                       <div class="inline-actions">
                         <button type="button" id="btn-feedback-delete-cancel" class="btn btn-ghost-sm">Cancel</button>

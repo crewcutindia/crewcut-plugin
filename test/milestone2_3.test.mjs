@@ -266,7 +266,7 @@ test('ExtendScript PPRO seek, AME status, and idempotent marker sync work under 
   });
   vm.runInContext(sources.common, ameCtx);
   vm.runInContext(sources.ppro, ameCtx);
-  const startJob = JSON.parse(vm.runInContext('__ccOk(__ccPproStartRender("C:/tmp/out.mp4", true))', ameCtx));
+  const startJob = JSON.parse(vm.runInContext('__ccOk(__ccPproStartRender("C:/tmp/out.mp4", true, "", "C:/Adobe/Premiere/MediaIO/systempresets/Match Source - High bitrate.epr"))', ameCtx));
   assert.equal(startJob.data.status, 'rendering');
   assert.equal(startJob.data.jobId, 'job-42');
   // Non-empty file being written must NOT promote early when encoder events are bound
@@ -311,7 +311,7 @@ test('ExtendScript PPRO seek, AME status, and idempotent marker sync work under 
   });
   vm.runInContext(sources.common, legacyCtx);
   vm.runInContext(sources.ppro, legacyCtx);
-  vm.runInContext('__ccOk(__ccPproStartRender("C:/tmp/legacy.mp4", false))', legacyCtx);
+  vm.runInContext('__ccOk(__ccPproStartRender("C:/tmp/legacy.mp4", false, "", "C:/Adobe/Premiere/MediaIO/systempresets/Match Source - High bitrate.epr"))', legacyCtx);
   assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-legacy"))', legacyCtx)).data.status, 'rendering');
   mockFileSize = 4096;
   for (let i = 0; i < 11; i++) {
@@ -373,12 +373,12 @@ test('ExtendScript AEFT seek and idempotent marker sync work under ES3 vm', () =
     { id: 'c10', author: 'Nina', text: 'Brighten logo', timecodeSeconds: 7.5 },
   ]);
   const sync1 = JSON.parse(vm.runInContext(`__ccOk(__ccAeftSyncMarkers(${commentsArg}))`, aeftCtx));
-  assert.deepEqual(sync1.data, { added: 1, skipped: 0, skippedGeneral: 0 });
+  assert.deepEqual(sync1.data, { added: 1, skipped: 0, skippedGeneral: 0, syncedIds: ['c10'] });
   assert.equal(markerKeys[0].time, 7.5);
   assert.equal(markerKeys[0].value.chapter, 'Nina');
 
   const sync2 = JSON.parse(vm.runInContext(`__ccOk(__ccAeftSyncMarkers(${commentsArg}))`, aeftCtx));
-  assert.deepEqual(sync2.data, { added: 0, skipped: 1, skippedGeneral: 0 });
+  assert.deepEqual(sync2.data, { added: 0, skipped: 1, skippedGeneral: 0, syncedIds: ['c10'] });
 
   // Test AEFT render template selection (.mp4 via H.264), skipping DONE/STOPPED RQ items, & restoring QUEUED items
   const RQItemStatus = { QUEUED: 2615, STOPPED: 2618, DONE: 2619, RENDERING: 2616 };

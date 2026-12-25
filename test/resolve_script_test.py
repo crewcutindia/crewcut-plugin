@@ -1,3 +1,4 @@
+import http.client
 import importlib.util
 import io
 import json
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -364,6 +366,373 @@ class ResolveScriptTests(unittest.TestCase):
         self.assertEqual(win.Find("account").Text, "ed@crewcut.in · Plus")
         self.assertTrue(win.Find("storage").Text.startswith("Storage:"))
         self.assertIn("Workspace linked.", win.Find("status").Text)
+
+    def test_delete_arming_tracks_ids_and_resets_on_change_and_relink(self):
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        ctx = {
+            "user": {"email": "ed@crewcut.in", "plan": "studio"},
+            "recentVideos": [
+                {"id": "v1", "title": "Cut 1", "status": "ready"},
+                {"id": "v2", "title": "Cut 2", "status": "ready"},
+            ],
+        }
+        deleted_videos = []
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", return_value=ctx),
+            mock.patch.object(
+                self.mod,
+                "call_video_delete",
+                side_effect=lambda _key, vid: (deleted_videos.append(vid) or {"success": True}),
+            ),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+
+            # Arm v1, switch to v2 without emitting CurrentIndexChanged: must re-arm v2, not delete.
+            win.On.deleteCut.Clicked(None)
+            self.assertEqual(win.Find("deleteCut").Text, "Confirm delete")
+            win.Find("cuts").CurrentIndex = 1
+            win.On.deleteCut.Clicked(None)
+            self.assertEqual(deleted_videos, [])
+            self.assertEqual(win.Find("deleteCut").Text, "Confirm delete")
+
+            # Cut selection change event resets armed state.
+            win.On.cuts.CurrentIndexChanged(None)
+            self.assertEqual(win.Find("deleteCut").Text, "Delete cut")
+
+            # Re-link resets armed state and stale comments/files.
+            win.On.deleteCut.Clicked(None)
+            self.assertEqual(win.Find("deleteCut").Text, "Confirm delete")
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertEqual(win.Find("deleteCut").Text, "Delete cut")
+            self.assertEqual(win.Find("comments").items, [])
+            self.assertEqual(win.Find("files").items, [])
+
+            # Armed delete comment must also match selected comment ID.
+            comments_payload = {
+                "comments": [
+                    {"id": "c1", "timecodeSeconds": 1.0, "author": "A", "text": "One"},
+                    {"id": "c2", "timecodeSeconds": 2.0, "author": "B", "text": "Two"},
+                ]
+            }
+            calls = []
+
+            def fake_nle(_key, payload):
+                calls.append(payload)
+                return comments_payload
+
+            with mock.patch.object(self.mod, "call_nle", side_effect=fake_nle):
+                win.On.loadComments.Clicked(None)
+                win.On.workerSignal.Clicked(None)
+                win.On.deleteComment.Clicked(None)
+                self.assertEqual(win.Find("deleteComment").Text, "Confirm")
+                win.Find("comments").CurrentIndex = 1
+                win.On.deleteComment.Clicked(None)
+                self.assertFalse(any(c["action"] == "delete-comment" for c in calls))
+                win.On.deleteComment.Clicked(None)
+                del_calls = [c for c in calls if c["action"] == "delete-comment"]
+                self.assertEqual(len(del_calls), 1)
+                self.assertEqual(del_calls[0]["commentId"], "c2")
+
+    def test_reply_and_delete_comment_target_loaded_comments_video_id(self):
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        ctx = {
+            "user": {"email": "ed@crewcut.in", "plan": "studio"},
+            "recentVideos": [
+                {"id": "v1", "title": "Cut 1", "status": "ready"},
+                {"id": "v2", "title": "Cut 2", "status": "ready"},
+            ],
+        }
+        calls = []
+
+        def fake_nle(_key, payload):
+            calls.append(payload)
+            if payload["action"] == "get-context":
+                return ctx
+            return {"comments": [{"id": "c1", "timecodeSeconds": 1.0, "author": "A", "text": "Hi"}]}
+
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", side_effect=fake_nle),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            win.On.loadComments.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+
+            # Switch dropdown to v2 and even invalidate index; reply/delete must still target v1.
+            win.Find("cuts").CurrentIndex = 1
+            win.Find("replyText").Text = "On it"
+            win.On.replySend.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertEqual(calls[-1], {"action": "get-comments", "videoId": "v1"})
+
+            win.Find("cuts").CurrentIndex = -1
+            win.On.deleteComment.Clicked(None)
+            win.On.deleteComment.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertEqual(calls[-2], {"action": "delete-comment", "commentId": "c1"})
+            self.assertEqual(calls[-1], {"action": "get-comments", "videoId": "v1"})
+
+    def test_upload_retries_transient_patch_errors_and_stops_on_400(self):
+        payload = b"0123456789ABCDEF"
+        video_path = os.path.join(self.tmpdir.name, "retry.mp4")
+        Path(video_path).write_bytes(payload)
+
+        transient_errors = [
+            urllib.error.URLError("reset"),
+            OSError("broken pipe"),
+            TimeoutError("timed out"),
+            http.client.RemoteDisconnected("closed"),
+            urllib.error.HTTPError("https://up.example/tus/u1", 503, "Unavailable", {}, io.BytesIO(b"busy")),
+        ]
+        attempts = []
+        sleeps = []
+
+        def fake_urlopen(req, timeout=None):
+            if req.get_method() == "POST":
+                return FakeResponse(headers={"Location": "/uploads/u1"})
+            attempts.append((req.headers.get("Upload-offset") or req.headers.get("Upload-Offset"), req.data))
+            if len(attempts) <= len(transient_errors):
+                raise transient_errors[len(attempts) - 1]
+            return FakeResponse(headers={"Upload-Offset": str(len(payload))})
+
+        with (
+            mock.patch.object(self.mod, "CHUNK_SIZE", 20),
+            mock.patch.object(
+                self.mod,
+                "call_upload_sign",
+                return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"},
+            ),
+            mock.patch.object(self.mod, "call_nle", return_value={"ok": True}),
+            mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen),
+            mock.patch.object(self.mod.time, "sleep", side_effect=lambda s: sleeps.append(s)),
+        ):
+            self.mod.upload_export("cc_live_0123456789abcdef", video_path)
+
+        self.assertEqual(len(attempts), 6)
+        self.assertTrue(all(off == "0" and data == payload for off, data in attempts))
+        self.assertEqual(sleeps, [1, 3, 5, 10, 20])
+
+        # HTTP 429 retries, whereas HTTP 400 fails immediately without sleeping.
+        sleeps.clear()
+        calls_429 = []
+
+        def fake_429(req, timeout=None):
+            if req.get_method() == "POST":
+                return FakeResponse(headers={"Location": "/uploads/u1"})
+            calls_429.append(1)
+            if len(calls_429) == 1:
+                raise urllib.error.HTTPError("https://up.example/tus/u1", 429, "Too Many Requests", {}, io.BytesIO(b"slow"))
+            return FakeResponse(headers={"Upload-Offset": str(len(payload))})
+
+        with (
+            mock.patch.object(self.mod, "CHUNK_SIZE", 20),
+            mock.patch.object(
+                self.mod,
+                "call_upload_sign",
+                return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"},
+            ),
+            mock.patch.object(self.mod, "call_nle", return_value={"ok": True}),
+            mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_429),
+            mock.patch.object(self.mod.time, "sleep", side_effect=lambda s: sleeps.append(s)),
+        ):
+            self.mod.upload_export("cc_live_0123456789abcdef", video_path)
+        self.assertEqual(len(calls_429), 2)
+        self.assertEqual(sleeps, [1])
+
+        sleeps.clear()
+        calls_400 = []
+
+        def fake_400(req, timeout=None):
+            if req.get_method() == "POST":
+                return FakeResponse(headers={"Location": "/uploads/u1"})
+            calls_400.append(1)
+            raise urllib.error.HTTPError("https://up.example/tus/u1", 400, "Bad Request", {}, io.BytesIO(b"bad"))
+
+        with (
+            mock.patch.object(self.mod, "CHUNK_SIZE", 20),
+            mock.patch.object(
+                self.mod,
+                "call_upload_sign",
+                return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"},
+            ),
+            mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_400),
+            mock.patch.object(self.mod.time, "sleep", side_effect=lambda s: sleeps.append(s)),
+        ):
+            with self.assertRaises(self.mod.CrewCutError):
+                self.mod.upload_export("cc_live_0123456789abcdef", video_path)
+        self.assertEqual(len(calls_400), 1)
+        self.assertEqual(sleeps, [])
+
+    def test_sync_markers_and_seek_skip_invalid_negative_nonfinite_bool_timestamps(self):
+        class FakeTimeline:
+            def __init__(self):
+                self.markers = {}
+
+            def GetSetting(self, _name):
+                return "24"
+
+            def GetMarkers(self):
+                return self.markers
+
+            def AddMarker(self, frame_id, _color, name, note, _duration, custom_data):
+                self.markers[frame_id] = {"name": name, "note": note, "customData": custom_data}
+                return True
+
+        tl = FakeTimeline()
+        bad_values = [None, "", "   ", "abc", -1.5, float("nan"), float("inf"), float("-inf"), True, False]
+        comments = [{"id": "b%d" % i, "timecodeSeconds": val, "text": "Bad"} for i, val in enumerate(bad_values)]
+        comments.append({"id": "ok", "timecodeSeconds": 2.0, "text": "Valid"})
+
+        result = self.mod.sync_markers(tl, comments)
+        self.assertEqual(result, (1, 0, 0, len(bad_values)))
+        self.assertEqual(list(tl.markers.keys()), [48])
+
+        for val in bad_values:
+            with self.assertRaises(self.mod.CrewCutError):
+                self.mod.seek_comment(tl, {"id": "x", "timecodeSeconds": val})
+
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(
+                self.mod,
+                "call_nle",
+                side_effect=[
+                    {"user": {"email": "ed@crewcut.in"}, "recentVideos": [{"id": "v1", "title": "Cut 1"}]},
+                    {"comments": comments},
+                ],
+            ),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            win.On.loadComments.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+        self.assertEqual(len(win.Find("comments").items), len(bad_values) + 1)
+        self.assertTrue(all(item.startswith("General") for item in win.Find("comments").items[:-1]))
+
+    def test_load_more_cuts_preserves_selection_and_delete_decrements_next_offset(self):
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        page1 = {
+            "user": {"email": "ed@crewcut.in"},
+            "recentVideos": [
+                {"id": "v1", "title": "Cut 1", "status": "ready"},
+                {"id": "v2", "title": "Cut 2", "status": "ready"},
+            ],
+            "hasMoreVideos": True,
+            "nextOffset": 2,
+        }
+        page2 = {
+            "user": {"email": "ed@crewcut.in"},
+            "recentVideos": [
+                {"id": "v3", "title": "Cut 3", "status": "ready"},
+            ],
+            "hasMoreVideos": True,
+            "nextOffset": 3,
+        }
+        offsets = []
+
+        def fake_nle(_key, payload):
+            if payload["action"] == "get-context":
+                offsets.append(payload["offset"])
+                return page1 if payload["offset"] == 0 else page2
+            return {}
+
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", side_effect=fake_nle),
+            mock.patch.object(self.mod, "call_video_delete", return_value={"success": True}),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            win.Find("cuts").CurrentIndex = 1  # v2
+
+            win.On.loadMoreCuts.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertEqual(win.Find("cuts").CurrentIndex, 1)
+            self.assertEqual(len(win.Find("cuts").items), 3)
+
+            # Delete v2 -> nextOffset decrements from 3 to 2
+            win.On.deleteCut.Clicked(None)
+            win.On.deleteCut.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertEqual(len(win.Find("cuts").items), 2)
+
+            win.On.loadMoreCuts.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertEqual(offsets, [0, 2, 2])
+
+    def test_open_http_url_rejects_non_http_schemes_at_all_call_sites(self):
+        with mock.patch.object(self.mod.webbrowser, "open", return_value=True) as mock_open:
+            self.assertFalse(self.mod._open_http_url("javascript:alert(1)"))
+            self.assertFalse(self.mod._open_http_url("file:///etc/passwd"))
+            self.assertFalse(self.mod._open_http_url("data:text/html,hi"))
+            self.assertFalse(self.mod._open_http_url("https://"))
+            self.assertFalse(self.mod._open_http_url("//example.com/a"))
+            self.assertFalse(self.mod._open_http_url(""))
+            mock_open.assert_not_called()
+
+            self.assertTrue(self.mod._open_http_url("https://app.crewcut.in/r/1"))
+            self.assertTrue(self.mod._open_http_url("http://localhost:3000/file"))
+            self.assertEqual(mock_open.call_count, 2)
+
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        ctx = {
+            "user": {"email": "ed@crewcut.in"},
+            "folders": [{"id": "f1", "name": "Client", "parent_id": None}],
+            "recentVideos": [{"id": "v1", "title": "Cut 1", "reviewUrl": "javascript:alert(1)"}],
+        }
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", side_effect=[
+                ctx,
+                {"comments": [{"id": "c1", "timecodeSeconds": 1, "imageUrls": ["file:///tmp/x.png"]}]},
+            ]),
+            mock.patch.object(self.mod, "call_list_files", return_value={"files": [{"id": "file1", "name": "a.zip", "size_bytes": 10}]}),
+            mock.patch.object(self.mod, "call_file_download_url", return_value={"downloadUrl": "data:text/plain,evil"}),
+            mock.patch.object(self.mod.webbrowser, "open", return_value=True) as mock_open,
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            win.On.openReviewLink.Clicked(None)
+            self.assertIn("blocked", win.Find("status").Text)
+
+            win.On.loadComments.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            win.On.openCommentImage.Clicked(None)
+            self.assertIn("blocked", win.Find("status").Text)
+
+            win.Find("folders").CurrentIndex = 1
+            win.On.loadFiles.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            win.On.openFile.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertIn("blocked", win.Find("status").Text)
+            mock_open.assert_not_called()
+
+    def test_workspace_zero_storage_limit_falls_back_to_user_quota(self):
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        ctx = {
+            "user": {"email": "ed@crewcut.in", "storageUsedBytes": 512, "storageLimitBytes": 4096},
+            "workspace": {"id": "ws1", "name": "Team", "storageUsedBytes": 0, "storageLimitBytes": 0},
+            "recentVideos": [],
+        }
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", return_value=ctx),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+        self.assertIn("512 B / 4.0 KB", win.Find("storage").Text)
 
 
 if __name__ == "__main__":

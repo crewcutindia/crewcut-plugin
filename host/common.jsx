@@ -94,6 +94,32 @@ function __ccOk(data) {
   return __ccToJson({ ok: true, data: data });
 }
 
+function __ccParseTimecodeSeconds(raw) {
+  var s;
+  var t;
+  if (raw === null || typeof raw === "undefined" || typeof raw === "boolean") {
+    return null;
+  }
+  if (typeof raw === "number") {
+    if (!isFinite(raw) || raw < 0) {
+      return null;
+    }
+    return raw === 0 ? 0 : raw;
+  }
+  if (typeof raw === "string") {
+    s = raw.replace(/^\s+|\s+$/g, "");
+    if (!s) {
+      return null;
+    }
+    t = Number(s);
+    if (!isFinite(t) || t < 0) {
+      return null;
+    }
+    return t === 0 ? 0 : t;
+  }
+  return null;
+}
+
 function __ccErr(message, code) {
   return __ccToJson({
     ok: false,

@@ -39,12 +39,11 @@
     var tusLib = resolveTusLib(opts.tusLib);
 
     var filePath = opts.filePath ? String(opts.filePath) : '';
-    var browserFile = opts.browserFile || null;
     var isTempFile = Boolean(opts.isTempFile);
-    var sizeBytes = Number(opts.sizeBytes || (browserFile && browserFile.size) || 0);
-    var fileName = opts.fileName || (browserFile && browserFile.name) || 'export.mp4';
+    var sizeBytes = Number(opts.sizeBytes || 0);
+    var fileName = opts.fileName || 'export.mp4';
     var title = String(opts.title || '').trim() || stripExtension(fileName);
-    var mimeType = detectMimeType(fileName, browserFile && browserFile.type);
+    var mimeType = detectMimeType(fileName);
 
     var onPhase = typeof opts.onPhase === 'function' ? opts.onPhase : function () {};
     var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : function () {};
@@ -119,8 +118,8 @@
         throw Object.assign(new Error('Upload cancelled.'), { code: 'CANCELLED' });
       }
 
-      var uploadInput = browserFile;
-      if (!uploadInput && filePath && cep && typeof cep.createNodeReadStream === 'function') {
+      var uploadInput = null;
+      if (filePath && cep && typeof cep.createNodeReadStream === 'function') {
         nodeStream = cep.createNodeReadStream(filePath);
         uploadInput = nodeStream;
       }

@@ -87,27 +87,49 @@
     });
   }
 
-  function fetchWithTimeout(url, timeoutMs) {
+  function fetchWithTimeout(url, timeoutMs, parseMode) {
     var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = null;
     var options = {
       cache: 'no-store',
       headers: { Accept: '*/*' },
     };
+    var reqPromise = (async function () {
+      if (controller) options.signal = controller.signal;
+      var res = await fetch(url, options);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (parseMode === 'json') return res.json();
+      if (parseMode === 'text') return res.text();
+      return res;
+    })();
+    var raced;
     if (controller) {
-      options.signal = controller.signal;
       timer = setTimeout(function () {
         controller.abort();
       }, timeoutMs);
+      raced = reqPromise;
+    } else {
+      // CSXS 9 / Chromium 61 lacks AbortController; race against a timer so OTA checks cannot hang.
+      var timeoutPromise = new Promise(function (_, reject) {
+        timer = setTimeout(function () {
+          var err = new Error('Request timed out.');
+          err.name = 'AbortError';
+          reject(err);
+        }, timeoutMs);
+      });
+      reqPromise.catch(function () {});
+      raced = Promise.race([reqPromise, timeoutPromise]);
     }
-    return fetch(url, options).then(function (res) {
-      if (timer) clearTimeout(timer);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res;
-    }).catch(function (err) {
-      if (timer) clearTimeout(timer);
-      throw err;
-    });
+    return raced.then(
+      function (result) {
+        if (timer) clearTimeout(timer);
+        return result;
+      },
+      function (err) {
+        if (timer) clearTimeout(timer);
+        throw err;
+      }
+    );
   }
 
   function verifySha256(content, expectedHex, nodeReq) {
@@ -127,16 +149,43 @@
       return;
     }
     var staged = [];
+    var renamed = [];
     try {
       entries.forEach(function (entry) {
+        var prevContent;
+        var hadOriginal = false;
+        if (typeof fs.readFileSync === 'function') {
+          try {
+            prevContent = fs.readFileSync(entry.path, 'utf8');
+            if (typeof prevContent === 'string') hadOriginal = true;
+          } catch (_) {
+            hadOriginal = false;
+          }
+        }
         var tmpPath = entry.path + '.tmp';
         fs.writeFileSync(tmpPath, entry.content, 'utf8');
-        staged.push({ tmpPath: tmpPath, path: entry.path });
+        staged.push({
+          tmpPath: tmpPath,
+          path: entry.path,
+          hadOriginal: hadOriginal,
+          prevContent: prevContent,
+        });
       });
       staged.forEach(function (entry) {
         fs.renameSync(entry.tmpPath, entry.path);
+        renamed.push(entry);
       });
     } catch (err) {
+      for (var i = renamed.length - 1; i >= 0; i--) {
+        var done = renamed[i];
+        try {
+          if (done.hadOriginal) {
+            fs.writeFileSync(done.path, done.prevContent, 'utf8');
+          } else if (typeof fs.unlinkSync === 'function') {
+            fs.unlinkSync(done.path);
+          }
+        } catch (_) {}
+      }
       if (typeof fs.unlinkSync === 'function') {
         staged.forEach(function (entry) {
           try { fs.unlinkSync(entry.tmpPath); } catch (_) {}
@@ -152,13 +201,19 @@
     toast.setAttribute('role', 'status');
     toast.textContent = messageText;
     if (actionLabel && typeof onAction === 'function') {
-      toast.style.cursor = 'pointer';
       toast.appendChild(document.createTextNode(' · '));
-      var link = document.createElement('span');
-      link.style.textDecoration = 'underline';
-      link.textContent = actionLabel;
-      toast.appendChild(link);
-      toast.addEventListener('click', onAction);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.style.background = 'none';
+      btn.style.border = '0';
+      btn.style.padding = '0';
+      btn.style.color = 'inherit';
+      btn.style.font = 'inherit';
+      btn.style.textDecoration = 'underline';
+      btn.style.cursor = 'pointer';
+      btn.textContent = actionLabel;
+      btn.addEventListener('click', onAction);
+      toast.appendChild(btn);
     }
     document.body.appendChild(toast);
     setTimeout(function () {
@@ -166,13 +221,29 @@
     }, 6000);
   }
 
-  async function checkAndApplyUpdates() {
+  var updateInFlightPromise = null;
+
+  function checkAndApplyUpdates() {
+    if (updateInFlightPromise) return updateInFlightPromise;
+    updateInFlightPromise = runUpdateCheck().then(
+      function (result) {
+        updateInFlightPromise = null;
+        return result;
+      },
+      function (err) {
+        updateInFlightPromise = null;
+        throw err;
+      }
+    );
+    return updateInFlightPromise;
+  }
+
+  async function runUpdateCheck() {
     initLocalStatus();
     setStatus({ state: 'checking', message: 'Checking updates...' });
 
     try {
-      var versionRes = await fetchWithTimeout(REMOTE_BASE + '/version.json?_t=' + Date.now(), CHECK_TIMEOUT_MS);
-      var remoteMeta = await versionRes.json();
+      var remoteMeta = await fetchWithTimeout(REMOTE_BASE + '/version.json?_t=' + Date.now(), CHECK_TIMEOUT_MS, 'json');
       if (!remoteMeta || typeof remoteMeta.version !== 'string' || !SEMVER_RE.test(remoteMeta.version)) {
         setStatus({ state: 'current', message: 'Up to date' });
         return;
@@ -220,10 +291,8 @@
 
       var fs = nodeReq('fs');
       var path = nodeReq('path');
-      var jsRes = await fetchWithTimeout(REMOTE_BASE + '/app.js?_t=' + Date.now(), 5000);
-      var newJs = await jsRes.text();
-      var cssRes = await fetchWithTimeout(REMOTE_BASE + '/styles.css?_t=' + Date.now(), 5000);
-      var newCss = await cssRes.text();
+      var newJs = await fetchWithTimeout(REMOTE_BASE + '/app.js?_t=' + Date.now(), 5000, 'text');
+      var newCss = await fetchWithTimeout(REMOTE_BASE + '/styles.css?_t=' + Date.now(), 5000, 'text');
 
       var hashes = remoteMeta.sha256 && typeof remoteMeta.sha256 === 'object' ? remoteMeta.sha256 : {};
       var validContent =

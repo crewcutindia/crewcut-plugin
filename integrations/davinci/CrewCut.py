@@ -7,12 +7,15 @@ This is a workflow script, not an Electron plug-in.
 
 import base64
 import datetime
+import http.client
 import json
+import math
 import mimetypes
 import os
 import queue
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,6 +24,7 @@ import webbrowser
 
 API_BASE_URL = "https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1"
 CHUNK_SIZE = 5 * 1024 * 1024
+_TUS_RETRY_DELAYS = (0, 1, 3, 5, 10, 20)
 PLUGIN_LABEL = "CrewCut for DaVinci Resolve Studio"
 PLUGIN_VERSION = "0.2.1"
 FEEDBACK_FORM_URL = "https://tally.so/r/0VQBBB"
@@ -78,6 +82,21 @@ def _migrate_app_url(value):
     if parsed.scheme == "https" and parsed.netloc == "beta.crewcut.in":
         return urllib.parse.urlunparse(parsed._replace(netloc="app.crewcut.in"))
     return value
+
+
+def _open_http_url(url):
+    if not isinstance(url, str):
+        return False
+    text = url.strip()
+    if not text:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(text)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return False
+    return bool(webbrowser.open(text, new=2))
 
 
 def _folder_path_label(folder, by_id):
@@ -293,15 +312,30 @@ def upload_project_file(api_key, project_id, file_path, folder_id=None, remainin
     )
 
 
+def _is_retryable_tus_error(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or 500 <= exc.code <= 599
+    if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException)):
+        return True
+    return bool(getattr(exc, "retryable", False))
+
+
 def _tus_request(url, method, headers, data=None):
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         return urllib.request.urlopen(req, timeout=120)
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:500]
-        raise CrewCutError("Video upload failed (HTTP " + str(exc.code) + "): " + detail)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise CrewCutError("Video upload failed: " + str(exc))
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:500]
+        finally:
+            exc.close()
+        err = CrewCutError("Video upload failed (HTTP " + str(exc.code) + "): " + detail)
+        err.retryable = exc.code == 429 or 500 <= exc.code <= 599
+        raise err
+    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+        err = CrewCutError("Video upload failed: " + str(exc))
+        err.retryable = True
+        raise err
 
 
 def upload_export(
@@ -378,8 +412,26 @@ def upload_export(
                 "Upload-Offset": str(offset),
                 "Content-Type": "application/offset+octet-stream",
             })
-            with _tus_request(upload_url, "PATCH", patch_headers, chunk) as response:
-                next_offset = response.headers.get("Upload-Offset")
+            next_offset = None
+            for attempt, delay in enumerate(_TUS_RETRY_DELAYS):
+                if delay:
+                    time.sleep(delay)
+                try:
+                    with _tus_request(upload_url, "PATCH", patch_headers, chunk) as response:
+                        next_offset = response.headers.get("Upload-Offset")
+                    break
+                except (CrewCutError, urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+                    if not _is_retryable_tus_error(exc) or attempt + 1 >= len(_TUS_RETRY_DELAYS):
+                        if isinstance(exc, CrewCutError):
+                            raise
+                        if isinstance(exc, urllib.error.HTTPError):
+                            try:
+                                detail = exc.read().decode("utf-8", "replace")[:500]
+                            finally:
+                                exc.close()
+                            raise CrewCutError("Video upload failed (HTTP " + str(exc.code) + "): " + detail) from exc
+                        raise CrewCutError("Video upload failed: " + str(exc)) from exc
+                    video_file.seek(offset)
             if next_offset is None:
                 new_offset = offset + len(chunk)
             else:
@@ -453,11 +505,24 @@ def _frames_to_timecode(frame_number, nominal, drop_frames, use_drop):
     return "%02d:%02d:%02d%s%02d" % (hours, minutes, seconds, separator, frame)
 
 
+def _parse_timecode_seconds(raw_tc):
+    if raw_tc is None or isinstance(raw_tc, bool):
+        return None
+    if isinstance(raw_tc, str) and not raw_tc.strip():
+        return None
+    try:
+        seconds = float(raw_tc)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return 0.0 if seconds == 0 else seconds
+
+
 def seek_comment(timeline, comment):
-    raw_tc = comment.get("timecodeSeconds")
-    if raw_tc is None or raw_tc == "":
-        raise CrewCutError("This is a general comment with no timestamp.")
-    seconds = max(0.0, float(raw_tc))
+    seconds = _parse_timecode_seconds(comment.get("timecodeSeconds"))
+    if seconds is None:
+        raise CrewCutError("This is a general comment with no valid timestamp.")
     rate = _frame_rate(timeline)
     nominal, drop_frames = _nominal_rate(rate)
     start_frames, use_drop = _timecode_to_frames(timeline.GetStartTimecode(), nominal, drop_frames)
@@ -494,11 +559,10 @@ def sync_markers(timeline, comments):
         if custom_data in existing_ids:
             skipped += 1
             continue
-        raw_tc = comment.get("timecodeSeconds")
-        if raw_tc is None or raw_tc == "":
+        seconds = _parse_timecode_seconds(comment.get("timecodeSeconds"))
+        if seconds is None:
             skipped_general += 1
             continue
-        seconds = max(0.0, float(raw_tc))
         frame_id = int(round(seconds * rate))
         author = str(comment.get("author") or "Client").strip()
         body = str(comment.get("text") or "").strip()
@@ -541,13 +605,14 @@ def _run_workflow():
         "folders": [],
         "files": [],
         "comments": [],
+        "commentsVideoId": "",
         "encodingProgress": {},
         "hasMoreVideos": False,
         "nextOffset": None,
         "remainingBytes": None,
         "busy": False,
-        "armedDeleteCut": False,
-        "armedDeleteComment": False,
+        "armedDeleteCut": "",
+        "armedDeleteComment": "",
     }
     events = queue.Queue()
     ui = fusion.UIManager
@@ -654,8 +719,23 @@ def _run_workflow():
             return None
         return state["folders"][idx - 1].get("id")
 
-    def render_cuts():
+    def disarm_delete_cut():
+        state["armedDeleteCut"] = ""
+        win.Find("deleteCut").Text = "Delete cut"
+
+    def disarm_delete_comment():
+        state["armedDeleteComment"] = ""
+        win.Find("deleteComment").Text = "Delete comment"
+
+    def current_cut_id():
+        idx = int(win.Find("cuts").CurrentIndex)
+        if 0 <= idx < len(state["cuts"]):
+            return str(state["cuts"][idx].get("id") or "")
+        return ""
+
+    def render_cuts(selected_id=None):
         combo = win.Find("cuts")
+        target_id = current_cut_id() if selected_id is None else str(selected_id or "")
         combo.Clear()
         for video in state["cuts"]:
             title = str(video.get("title") or "Untitled cut")
@@ -667,15 +747,23 @@ def _run_workflow():
             extra = " · link " + link_status if link_status in ("disabled", "expired") else ""
             combo.AddItem(title + (" — " + status if status else "") + extra)
         if state["cuts"]:
-            combo.CurrentIndex = 0
+            next_index = 0
+            if target_id:
+                for idx, video in enumerate(state["cuts"]):
+                    if str(video.get("id") or "") == target_id:
+                        next_index = idx
+                        break
+            combo.CurrentIndex = next_index
+        else:
+            combo.CurrentIndex = -1
         win.Find("loadMoreCuts").Hidden = not state["hasMoreVideos"]
 
     def render_comments():
         combo = win.Find("comments")
         combo.Clear()
         for comment in state["comments"]:
-            raw_tc = comment.get("timecodeSeconds")
-            tc_label = "General" if raw_tc is None or raw_tc == "" else _display_time(max(0.0, float(raw_tc)))
+            seconds = _parse_timecode_seconds(comment.get("timecodeSeconds"))
+            tc_label = "General" if seconds is None else _display_time(seconds)
             author = str(comment.get("author") or "Client")
             prefix = "↳ " if comment.get("isReply") else ""
             tags = []
@@ -732,38 +820,60 @@ def _run_workflow():
         workspace = value.get("workspace") or {}
         if value.get("apiKey"):
             state["apiKey"] = value["apiKey"]
-        used_raw = workspace.get("storageUsedBytes") if workspace.get("storageUsedBytes") is not None else user.get("storageUsedBytes")
-        limit_raw = workspace.get("storageLimitBytes") if workspace.get("storageLimitBytes") is not None else user.get("storageLimitBytes")
-        used = int(used_raw or 0)
-        limit = int(limit_raw or 0)
-        state["remainingBytes"] = max(0, limit - used) if limit > 0 else None
         ws_name = str(workspace.get("name") or "").strip()
         ws_role = str(workspace.get("role") or "").strip()
-        storage_prefix = "Workspace storage" if ws_name else "Storage"
-        win.Find("storage").Text = "%s: %s / %s (%s free)" % (
-            storage_prefix, _format_bytes(used), _format_bytes(limit), _format_bytes(max(0, limit - used))
-        )
+        if not append or user or workspace:
+            ws_limit = workspace.get("storageLimitBytes")
+            user_limit = user.get("storageLimitBytes")
+            if isinstance(ws_limit, (int, float)) and not isinstance(ws_limit, bool) and ws_limit > 0:
+                storage_src = workspace
+            elif isinstance(user_limit, (int, float)) and not isinstance(user_limit, bool) and user_limit > 0:
+                storage_src = user
+            else:
+                storage_src = workspace if ws_limit is not None else user
+            used = max(0, int(storage_src.get("storageUsedBytes") or 0))
+            limit = max(0, int(storage_src.get("storageLimitBytes") or 0))
+            state["remainingBytes"] = max(0, limit - used) if limit > 0 else None
+            storage_prefix = "Workspace storage" if ws_name else "Storage"
+            if limit > 0:
+                win.Find("storage").Text = "%s: %s / %s (%s free)" % (
+                    storage_prefix, _format_bytes(used), _format_bytes(limit), _format_bytes(max(0, limit - used))
+                )
+            else:
+                win.Find("storage").Text = "%s: %s used" % (storage_prefix, _format_bytes(used))
         if append:
+            previous_id = current_cut_id()
             seen = {v.get("id") for v in state["cuts"]}
             for video in value.get("videos") or []:
                 if video.get("id") not in seen:
                     state["cuts"].append(video)
         else:
+            previous_id = ""
+            disarm_delete_cut()
+            disarm_delete_comment()
             state["cuts"] = list(value.get("videos") or [])
+            state["comments"] = []
+            state["commentsVideoId"] = ""
+            state["files"] = []
+            state["encodingProgress"] = {}
+            render_comments()
+            win.Find("files").Clear()
+            win.Find("files").CurrentIndex = -1
             set_folders(value.get("folders") or [])
         state["hasMoreVideos"] = bool(value.get("hasMoreVideos"))
         state["nextOffset"] = value.get("nextOffset")
         if value.get("progress"):
             state["encodingProgress"].update(value["progress"])
-        render_cuts()
-        plan = str(workspace.get("plan") or user.get("plan") or "").title()
-        identity = str(user.get("name") or user.get("email") or "Linked")
-        parts = [identity]
-        if ws_name:
-            parts.append(ws_name + (" (" + ws_role.title() + ")" if ws_role else ""))
-        if plan:
-            parts.append(plan)
-        win.Find("account").Text = " · ".join(parts)
+        render_cuts(previous_id)
+        if not append or user or workspace:
+            plan = str(workspace.get("plan") or user.get("plan") or "").title()
+            identity = str(user.get("name") or user.get("email") or "Linked")
+            parts = [identity]
+            if ws_name:
+                parts.append(ws_name + (" (" + ws_role.title() + ")" if ws_role else ""))
+            if plan:
+                parts.append(plan)
+            win.Find("account").Text = " · ".join(parts)
 
     def on_worker_signal(_event):
         while True:
@@ -788,7 +898,9 @@ def _run_workflow():
                     apply_context(value, append=True)
                     set_status("Loaded %d cuts." % len(state["cuts"]))
                 elif vkind == "comments":
+                    state["commentsVideoId"] = str(value.get("videoId") or "")
                     state["comments"] = _group_comments(value.get("comments") or [])
+                    disarm_delete_comment()
                     render_comments()
                     set_status("Loaded %d comments." % len(state["comments"]))
                 elif vkind == "upload":
@@ -797,11 +909,25 @@ def _run_workflow():
                 elif vkind == "review-link":
                     url = _migrate_app_url(value.get("reviewUrl") or "")
                     if url:
-                        webbrowser.open(url, new=2)
-                        set_status("Opened " + url)
+                        if _open_http_url(url):
+                            set_status("Opened " + url)
+                        else:
+                            set_status("Could not open review link: invalid or blocked URL.")
                 elif vkind == "deleted-cut":
-                    state["cuts"] = [c for c in state["cuts"] if c.get("id") != value.get("videoId")]
-                    render_cuts()
+                    deleted_id = value.get("videoId")
+                    previous_count = len(state["cuts"])
+                    previous_id = current_cut_id()
+                    state["cuts"] = [c for c in state["cuts"] if c.get("id") != deleted_id]
+                    removed = previous_count - len(state["cuts"])
+                    next_offset = state.get("nextOffset")
+                    if removed > 0 and isinstance(next_offset, int) and not isinstance(next_offset, bool) and next_offset > 0:
+                        state["nextOffset"] = max(0, next_offset - removed)
+                    if deleted_id and str(deleted_id) == str(state.get("commentsVideoId") or ""):
+                        state["comments"] = []
+                        state["commentsVideoId"] = ""
+                        disarm_delete_comment()
+                        render_comments()
+                    render_cuts(previous_id)
                     set_status("Cut deleted.")
                 elif vkind == "files":
                     state["files"] = list(value.get("files") or [])
@@ -811,12 +937,16 @@ def _run_workflow():
                         combo.AddItem("%s (%s)" % (item.get("name") or "file", _format_bytes(item.get("size_bytes") or 0)))
                     if state["files"]:
                         combo.CurrentIndex = 0
+                    else:
+                        combo.CurrentIndex = -1
                     set_status("Loaded %d project files." % len(state["files"]))
                 elif vkind == "open-file":
                     url = value.get("downloadUrl") or ""
                     if url:
-                        webbrowser.open(url, new=2)
-                        set_status("Opened project file download.")
+                        if _open_http_url(url):
+                            set_status("Opened project file download.")
+                        else:
+                            set_status("Could not open project file download: invalid or blocked URL.")
                 else:
                     set_status(str(value.get("message") or value))
             else:
@@ -873,8 +1003,10 @@ def _run_workflow():
             return
         existing = _migrate_app_url(cut.get("reviewUrl") or "")
         if existing:
-            webbrowser.open(existing, new=2)
-            set_status("Opened " + existing)
+            if _open_http_url(existing):
+                set_status("Opened " + existing)
+            else:
+                set_status("Could not open review link: invalid or blocked URL.")
             return
         video_id = cut.get("id")
         start_worker(lambda api_key, _post: {
@@ -886,16 +1018,20 @@ def _run_workflow():
         try:
             cut = selected_cut()
         except CrewCutError as exc:
+            disarm_delete_cut()
             set_status(str(exc))
             return
-        if not state["armedDeleteCut"]:
-            state["armedDeleteCut"] = True
+        video_id = str(cut.get("id") or "")
+        if not video_id:
+            disarm_delete_cut()
+            set_status("The selected cut does not have a valid ID.")
+            return
+        if state["armedDeleteCut"] != video_id:
+            state["armedDeleteCut"] = video_id
             win.Find("deleteCut").Text = "Confirm delete"
             set_status("Click 'Confirm delete' again to permanently delete '%s'." % (cut.get("title") or "cut"))
             return
-        state["armedDeleteCut"] = False
-        win.Find("deleteCut").Text = "Delete cut"
-        video_id = cut.get("id")
+        disarm_delete_cut()
 
         def work(api_key, _post):
             result = call_video_delete(api_key, video_id)
@@ -918,7 +1054,7 @@ def _run_workflow():
 
     def open_feedback(_event):
         try:
-            if not webbrowser.open(FEEDBACK_FORM_URL, new=2):
+            if not _open_http_url(FEEDBACK_FORM_URL):
                 set_status("Could not open the feedback form in your browser.")
             else:
                 win.Find("settingsPanel").Hidden = True
@@ -937,12 +1073,16 @@ def _run_workflow():
             return
         start_worker(lambda api_key, _post: {
             "kind": "comments",
+            "videoId": video_id,
             "comments": call_nle(api_key, {"action": "get-comments", "videoId": video_id}).get("comments") or [],
         })
 
     def send_reply(_event):
         try:
             comment = selected_comment()
+            video_id = str(state.get("commentsVideoId") or "")
+            if not video_id:
+                raise CrewCutError("Load comments for a cut before replying.")
         except CrewCutError as exc:
             set_status(str(exc))
             return
@@ -951,13 +1091,13 @@ def _run_workflow():
             set_status("Type a reply first.")
             return
         win.Find("replyText").Text = ""
-        video_id = selected_cut().get("id")
         parent_id = comment.get("parentId") or comment.get("id")
 
         def work(api_key, _post):
             call_nle(api_key, {"action": "reply-comment", "commentId": parent_id, "replyText": text})
             return {
                 "kind": "comments",
+                "videoId": video_id,
                 "comments": call_nle(api_key, {"action": "get-comments", "videoId": video_id}).get("comments") or [],
             }
         start_worker(work)
@@ -965,23 +1105,30 @@ def _run_workflow():
     def delete_comment(_event):
         try:
             comment = selected_comment()
+            video_id = str(state.get("commentsVideoId") or "")
+            if not video_id:
+                raise CrewCutError("Load comments for a cut before deleting a comment.")
         except CrewCutError as exc:
+            disarm_delete_comment()
             set_status(str(exc))
             return
-        if not state["armedDeleteComment"]:
-            state["armedDeleteComment"] = True
+        comment_id = str(comment.get("id") or "")
+        if not comment_id:
+            disarm_delete_comment()
+            set_status("The selected comment does not have a valid ID.")
+            return
+        if state["armedDeleteComment"] != comment_id:
+            state["armedDeleteComment"] = comment_id
             win.Find("deleteComment").Text = "Confirm"
             set_status("Click 'Confirm' again to delete the selected comment.")
             return
-        state["armedDeleteComment"] = False
-        win.Find("deleteComment").Text = "Delete comment"
-        comment_id = comment.get("id")
-        video_id = selected_cut().get("id")
+        disarm_delete_comment()
 
         def work(api_key, _post):
             call_nle(api_key, {"action": "delete-comment", "commentId": comment_id})
             return {
                 "kind": "comments",
+                "videoId": video_id,
                 "comments": call_nle(api_key, {"action": "get-comments", "videoId": video_id}).get("comments") or [],
             }
         start_worker(work)
@@ -996,8 +1143,10 @@ def _run_workflow():
         if not urls:
             set_status("No images attached to the selected comment.")
             return
-        webbrowser.open(urls[0], new=2)
-        set_status("Opened attached image (%d total)." % len(urls))
+        if _open_http_url(urls[0]):
+            set_status("Opened attached image (%d total)." % len(urls))
+        else:
+            set_status("Could not open attached image: invalid or blocked URL.")
 
     def jump_to_comment(_event):
         try:
@@ -1088,6 +1237,13 @@ def _run_workflow():
             }
         start_worker(work)
 
+    def on_cut_changed(_event):
+        disarm_delete_cut()
+        disarm_delete_comment()
+
+    def on_comment_changed(_event):
+        disarm_delete_comment()
+
     def close_window(_event):
         dispatcher.ExitLoop()
 
@@ -1097,6 +1253,8 @@ def _run_workflow():
     win.On.giveFeedback.Clicked = open_feedback
     win.On.closeSettings.Clicked = lambda _event: setattr(win.Find("settingsPanel"), "Hidden", True)
     win.On.link.Clicked = link_account
+    win.On.cuts.CurrentIndexChanged = on_cut_changed
+    win.On.comments.CurrentIndexChanged = on_comment_changed
     win.On.loadMoreCuts.Clicked = load_more_cuts
     win.On.openReviewLink.Clicked = open_review_link
     win.On.deleteCut.Clicked = delete_cut

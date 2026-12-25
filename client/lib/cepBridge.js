@@ -155,7 +155,10 @@
         return false;
       }
       return true;
-    })();
+    })().catch(function (err) {
+      hostLoadPromise = null;
+      throw err;
+    });
 
     return hostLoadPromise;
   }
@@ -337,14 +340,63 @@
     return new Promise(function (resolve) {
       try {
         var fs = nodeReq('fs');
+        var isWindows = false;
+        try {
+          var osMod = nodeReq('os');
+          if (osMod && typeof osMod.platform === 'function') {
+            isWindows = osMod.platform() === 'win32';
+          }
+        } catch (_) {
+          isWindows = typeof process !== 'undefined' && process && process.platform === 'win32';
+        }
+
+        function checkReadOnlyOrAcl() {
+          fs.stat(filePath, function (statErr, st) {
+            if (statErr || !st) {
+              resolve(false);
+              return;
+            }
+            var isReadOnly = (st.mode & 0o222) === 0;
+            // On Windows, writable-mode files can still fail 'r+' with EPERM/EACCES under active writer locks.
+            if (!isReadOnly && isWindows) {
+              resolve(false);
+              return;
+            }
+            // Read-only files (or POSIX ACL/ownership EACCES/EPERM) should not stall polling if readable.
+            fs.open(filePath, 'r', function (readErr, readFd) {
+              if (readErr) {
+                resolve(
+                  readErr.code !== 'EBUSY' &&
+                  readErr.code !== 'EAGAIN' &&
+                  readErr.code !== 'EACCES' &&
+                  readErr.code !== 'EPERM' &&
+                  readErr.code !== 'ENOENT'
+                );
+                return;
+              }
+              fs.close(readFd, function () {
+                resolve(true);
+              });
+            });
+          });
+        }
+
         fs.open(filePath, 'r+', function (err, fd) {
-          if (err) {
-            resolve(err.code !== 'EBUSY' && err.code !== 'EACCES' && err.code !== 'EPERM' && err.code !== 'ENOENT');
+          if (!err) {
+            fs.close(fd, function () {
+              resolve(true);
+            });
             return;
           }
-          fs.close(fd, function () {
-            resolve(true);
-          });
+          if (err.code === 'EBUSY' || err.code === 'EAGAIN' || err.code === 'ENOENT') {
+            resolve(false);
+            return;
+          }
+          if (err.code === 'EACCES' || err.code === 'EPERM') {
+            checkReadOnlyOrAcl();
+            return;
+          }
+          resolve(true);
         });
       } catch (_) {
         resolve(true);
@@ -366,7 +418,7 @@
 
   function lstatAsync(fs, entryPath) {
     return new Promise(function (resolve) {
-      fs.stat(entryPath, function (err, st) {
+      fs.lstat(entryPath, function (err, st) {
         resolve(err ? null : st);
       });
     });
@@ -386,6 +438,7 @@
         subDirs.push(full);
         continue;
       }
+      if (!st.isFile()) continue;
       var lower = String(name || '').toLowerCase();
       if (lower.slice(-4) !== '.epr') continue;
       if (lower.indexOf('crewcut') !== -1) return full;
@@ -413,6 +466,7 @@
 
   var cachedPresetPath = '';
 
+  // Single source of truth for async H.264 preset discovery (do not duplicate in host JSX).
   async function findH264PresetAsync(appPath) {
     var nodeReq = getNodeRequire();
     if (!nodeReq) return '';
@@ -568,12 +622,20 @@
 
   function openExternalUrl(url) {
     if (!url) return;
+    var parsed;
+    try {
+      parsed = new URL(String(url));
+    } catch (_) {
+      return;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+    var safeUrl = parsed.href;
     if (typeof window !== 'undefined' && window.cep && window.cep.util && window.cep.util.openURLInDefaultBrowser) {
-      window.cep.util.openURLInDefaultBrowser(url);
+      window.cep.util.openURLInDefaultBrowser(safeUrl);
       return;
     }
     if (typeof window !== 'undefined' && window.open) {
-      window.open(url, '_blank', 'noopener,noreferrer');
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
     }
   }
 
@@ -615,15 +677,29 @@
     return statFile(pickedPath);
   }
 
+  var DEFAULT_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+
   function uploadFileStream(opts) {
     var o = opts || {};
     var nodeReq = getNodeRequire();
     if (!nodeReq || !o.filePath || !o.url) {
       return Promise.reject(new Error('File upload is unavailable outside CEP Node runtime.'));
     }
+    var parsedUrl;
+    try {
+      parsedUrl = new URL(o.url);
+    } catch (_) {
+      return Promise.reject(new Error('Invalid upload URL.'));
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return Promise.reject(new Error('Unsupported upload URL protocol: ' + parsedUrl.protocol));
+    }
+    var timeoutMs = Number(o.timeoutMs);
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      timeoutMs = DEFAULT_UPLOAD_TIMEOUT_MS;
+    }
     return new Promise(function (resolve, reject) {
       var fs = nodeReq('fs');
-      var parsedUrl = new URL(o.url);
       var mod = parsedUrl.protocol === 'http:' ? nodeReq('http') : nodeReq('https');
       var headers = {
         'Content-Type': o.contentType || 'application/octet-stream',
@@ -633,7 +709,51 @@
       if (o.apiKey && String(o.apiKey).trim()) {
         headers['x-crewcut-api-key'] = String(o.apiKey).trim();
       }
-      var req = mod.request(
+
+      var settled = false;
+      var stream = null;
+      var req = null;
+
+      function cleanupResources(destroyReq) {
+        if (o.signal && typeof o.signal.removeEventListener === 'function') {
+          o.signal.removeEventListener('abort', onAbort);
+        }
+        if (stream && typeof stream.destroy === 'function') {
+          try { stream.destroy(); } catch (_) {}
+        }
+        stream = null;
+        if (req && typeof req.setTimeout === 'function') {
+          try { req.setTimeout(0); } catch (_) {}
+        }
+        if (destroyReq && req && typeof req.destroy === 'function') {
+          try { req.destroy(); } catch (_) {}
+        }
+      }
+
+      function fail(err) {
+        if (settled) return;
+        settled = true;
+        cleanupResources(true);
+        reject(err instanceof Error ? err : new Error(String(err || 'Upload failed.')));
+      }
+
+      function succeed(value) {
+        if (settled) return;
+        settled = true;
+        cleanupResources(false);
+        resolve(value);
+      }
+
+      function onAbort() {
+        fail(Object.assign(new Error('File upload aborted.'), { code: 'ABORT_ERR' }));
+      }
+
+      if (o.signal && o.signal.aborted) {
+        onAbort();
+        return;
+      }
+
+      req = mod.request(
         {
           protocol: parsedUrl.protocol,
           hostname: parsedUrl.hostname,
@@ -645,24 +765,48 @@
         function (res) {
           var chunks = [];
           res.on('data', function (chunk) { chunks.push(chunk); });
+          res.on('error', fail);
+          res.on('aborted', function () {
+            fail(new Error('Upload response was aborted.'));
+          });
           res.on('end', function () {
             var raw = Buffer.concat(chunks).toString('utf8');
             var body = null;
             try { body = JSON.parse(raw); } catch (_) {}
             if (res.statusCode >= 200 && res.statusCode < 300) {
-              resolve(body || { success: true });
+              succeed(body || { success: true });
             } else {
-              reject(new Error((body && body.error) || ('Upload failed (HTTP ' + res.statusCode + ')')));
+              fail(new Error((body && body.error) || ('Upload failed (HTTP ' + res.statusCode + ')')));
+            }
+          });
+          res.on('close', function () {
+            if (!settled) {
+              fail(new Error('Upload connection closed before completion.'));
             }
           });
         }
       );
-      req.on('error', reject);
-      var stream = fs.createReadStream(o.filePath);
-      stream.on('error', function (err) {
-        req.destroy();
-        reject(err);
+
+      if (typeof req.setTimeout === 'function') {
+        req.setTimeout(timeoutMs, function () {
+          fail(Object.assign(new Error('File upload timed out after ' + timeoutMs + ' ms.'), { code: 'ETIMEDOUT' }));
+        });
+      }
+      req.on('error', fail);
+      req.on('abort', function () {
+        fail(Object.assign(new Error('File upload aborted.'), { code: 'ABORT_ERR' }));
       });
+      if (o.signal && typeof o.signal.addEventListener === 'function') {
+        o.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      try {
+        stream = fs.createReadStream(o.filePath);
+      } catch (err) {
+        fail(err);
+        return;
+      }
+      stream.on('error', fail);
       stream.pipe(req);
     });
   }

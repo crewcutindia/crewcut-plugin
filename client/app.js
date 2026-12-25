@@ -156,6 +156,8 @@
   var currentComments = [];
   var syncedCommentIds = new Set();
   var lastSyncedContextKey = '';
+  var commentsRequestSeq = 0;
+  var projectFilesRequestSeq = 0;
   var lastUploadResult = null;
   var activeTransfer = null;
   var currentActiveAudio = null;
@@ -285,12 +287,33 @@
     }, 50);
   }
 
+  function selectStorageSource(payload) {
+    if (!payload) return null;
+    var ws = payload.workspace;
+    if (ws && typeof ws.storageLimitBytes === 'number' && Number.isFinite(ws.storageLimitBytes) && ws.storageLimitBytes > 0) {
+      return ws;
+    }
+    var usr = payload.user;
+    if (usr && typeof usr.storageLimitBytes === 'number' && Number.isFinite(usr.storageLimitBytes) && usr.storageLimitBytes > 0) {
+      return usr;
+    }
+    return ws || usr || null;
+  }
+
+  function isValidSyncTimecode(value) {
+    if (value === null || value === undefined || typeof value === 'boolean') return false;
+    if (typeof value === 'string' && value.trim() === '') return false;
+    var num = Number(value);
+    return Number.isFinite(num) && num >= 0;
+  }
+
   function stopActiveAudio() {
     if (!currentActiveAudio) return;
     currentActiveAudio.pause();
     currentActiveAudio.currentTime = 0;
     if (currentActiveAudioBtn) {
-      currentActiveAudioBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+      currentActiveAudioBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+      currentActiveAudioBtn.setAttribute('aria-label', 'Play voice note');
     }
     currentActiveAudio = null;
     currentActiveAudioBtn = null;
@@ -406,12 +429,16 @@
 
   function renderStorage(user) {
     var stats = Format.computeQuotaStats(user && user.storageUsedBytes, user && user.storageLimitBytes);
-    quotaRemainingBytes = stats.remainingBytes;
-    el.storageNumbers.textContent = Format.formatBytes(stats.usedBytes) + ' / ' + Format.formatBytes(stats.limitBytes);
-    el.storagePercent.textContent = stats.usedPercent + '%';
-    el.storageRemaining.textContent = Format.formatBytes(stats.remainingBytes) + ' available';
+    quotaRemainingBytes = stats.limitBytes > 0 ? stats.remainingBytes : null;
+    el.storageNumbers.textContent = stats.limitBytes > 0
+      ? Format.formatBytes(stats.usedBytes) + ' / ' + Format.formatBytes(stats.limitBytes)
+      : Format.formatBytes(stats.usedBytes);
+    el.storagePercent.textContent = stats.limitBytes > 0 ? (stats.usedPercent + '%') : '—';
+    el.storageRemaining.textContent = stats.limitBytes > 0
+      ? (Format.formatBytes(stats.remainingBytes) + ' available')
+      : 'Storage limit unavailable';
     el.storageTrack.setAttribute('aria-valuenow', String(stats.usedPercent));
-    el.storageFill.style.width = (stats.usedBytes > 0 ? Math.max(2, stats.usedPercent) : 0) + '%';
+    el.storageFill.style.width = (stats.usedBytes > 0 && stats.limitBytes > 0 ? Math.max(2, stats.usedPercent) : 0) + '%';
     el.storageFill.classList.toggle('is-warning', stats.status === 'warning');
     el.storageFill.classList.toggle('is-critical', stats.status === 'critical');
   }
@@ -484,6 +511,7 @@
 
   async function loadProjectFilesForSelectedFolder() {
     if (!el.projectFilesList) return;
+    var reqId = ++projectFilesRequestSeq;
     setProjectFilesError('');
     var folderId = el.uploadFolderSelect.value || '';
     var projectId = resolveRootProjectId(folderId);
@@ -502,6 +530,7 @@
         projectId: projectId,
         folderId: folderId && folderId !== projectId ? folderId : null,
       });
+      if (reqId !== projectFilesRequestSeq || (el.uploadFolderSelect.value || '') !== folderId) return;
       var files = (res && res.files) || [];
       el.projectFilesList.innerHTML = '';
       if (files.length === 0) {
@@ -540,6 +569,7 @@
         el.projectFilesList.appendChild(row);
       });
     } catch (err) {
+      if (reqId !== projectFilesRequestSeq || (el.uploadFolderSelect.value || '') !== folderId) return;
       setProjectFilesError(formatClientError(err, 'Could not load project files.'));
     }
   }
@@ -571,6 +601,7 @@
       emptyOpt.textContent = 'No uploaded cuts yet';
       el.feedbackCutSelect.appendChild(emptyOpt);
       selectedCutId = '';
+      if (el.btnLoadMoreCuts) el.btnLoadMoreCuts.hidden = !hasMoreVideos;
       updateFeedbackControls();
       renderComments([]);
       return;
@@ -711,7 +742,7 @@
       playBtn.type = 'button';
       playBtn.className = 'voice-play-btn';
       playBtn.setAttribute('aria-label', 'Play voice note');
-      playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+      playBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
 
       var track = document.createElement('div');
       track.className = 'voice-track';
@@ -743,7 +774,8 @@
           timeLabel.textContent = 'Expired · Refresh';
         });
         audio.addEventListener('ended', function () {
-          playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+          playBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+          playBtn.setAttribute('aria-label', 'Play voice note');
           fill.style.width = '0%';
           if (audio.duration && !isNaN(audio.duration)) {
             timeLabel.textContent = Format.formatTimecode(audio.duration);
@@ -779,7 +811,8 @@
               player.currentTime = 0;
               return;
             }
-            playBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+            playBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+            playBtn.setAttribute('aria-label', 'Pause voice note');
           }).catch(function (e) {
             if (currentActiveAudio === player) {
               currentActiveAudio = null;
@@ -802,6 +835,7 @@
     replyInput.type = 'text';
     replyInput.className = 'text-input';
     replyInput.placeholder = 'Write a reply...';
+    replyInput.setAttribute('aria-label', 'Write a reply');
     var replyRow = document.createElement('div');
     replyRow.className = 'inline-actions';
     var replySend = document.createElement('button');
@@ -949,24 +983,31 @@
   }
 
   async function loadCommentsForSelectedCut() {
+    var reqId = ++commentsRequestSeq;
     var cut = getSelectedCut();
     setFeedbackError('');
     el.syncStatusLine.hidden = true;
     el.syncStatusLine.textContent = '';
 
     if (!cut) {
+      el.btnRefreshComments.disabled = false;
       renderComments([]);
       return;
     }
 
+    var requestedCutId = cut.id;
     el.btnRefreshComments.disabled = true;
     try {
-      var res = await makeClient().getComments({ videoId: cut.id });
+      var res = await makeClient().getComments({ videoId: requestedCutId });
+      if (reqId !== commentsRequestSeq || (selectedCutId && selectedCutId !== requestedCutId)) return;
       renderComments(res.comments || []);
     } catch (err) {
+      if (reqId !== commentsRequestSeq || (selectedCutId && selectedCutId !== requestedCutId)) return;
       setFeedbackError((err && err.message) || 'Failed to load comments.');
     } finally {
-      el.btnRefreshComments.disabled = false;
+      if (reqId === commentsRequestSeq) {
+        el.btnRefreshComments.disabled = false;
+      }
     }
   }
 
@@ -1162,6 +1203,20 @@
     });
   }
 
+  async function cleanupTempRenderIfSafe(filePath, checkUnlock) {
+    if (!filePath) return false;
+    if (checkUnlock) {
+      if (typeof Cep.isFileUnlockedAsync !== 'function') {
+        return false;
+      }
+      var unlocked = await Cep.isFileUnlockedAsync(filePath);
+      if (!unlocked) {
+        return false;
+      }
+    }
+    return Boolean(Cep.deleteFileSafe(filePath));
+  }
+
   async function renderFromHost(title, workAreaOnly, targetId, itemName) {
     var tempPath = Cep.getTempRenderPath(title, '.mp4');
     if (!tempPath) {
@@ -1172,6 +1227,7 @@
       tempPath: tempPath,
       renderJobId: null,
       renderMode: '',
+      ameStopUnsupported: false,
       cancelled: false,
       tusHandle: null,
     };
@@ -1202,13 +1258,21 @@
     var jobData = startRes.data || {};
     state.renderJobId = jobData.jobId || null;
     state.renderMode = jobData.mode || '';
-    if (jobData.outputPath) {
-      state.tempPath = jobData.outputPath;
+    if (jobData.outputPath && String(jobData.outputPath).trim()) {
+      state.tempPath = String(jobData.outputPath).trim();
     }
 
     if (state.cancelled) {
       if (state.renderJobId && state.renderMode !== 'ame' && typeof Cep.cancelHostRender === 'function') {
-        await Cep.cancelHostRender(state.renderJobId);
+        var earlyCancelRes = await Cep.cancelHostRender(state.renderJobId);
+        if (
+          (earlyCancelRes && earlyCancelRes.data && earlyCancelRes.data.ameStopSupported === false) ||
+          (currentHost && currentHost.host === 'PPRO')
+        ) {
+          state.ameStopUnsupported = true;
+        }
+      } else if (state.renderMode === 'ame') {
+        state.ameStopUnsupported = true;
       }
       throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
     }
@@ -1219,6 +1283,17 @@
 
     var lastSize = -1;
     var stableCount = 0;
+    var ameStartTime = Date.now();
+    var lastProgressAt = ameStartTime;
+    var sawOutputFile = false;
+    var missingPolls = 0;
+    var stalledPolls = 0;
+    var unlockWaitPolls = 0;
+    var AME_MISSING_TIMEOUT_MS = 120000;
+    var AME_STALL_TIMEOUT_MS = 180000;
+    var AME_MISSING_MAX_POLLS = 120;
+    var AME_STALL_MAX_POLLS = 180;
+    var AME_UNLOCK_MAX_POLLS = 30;
 
     while (!state.cancelled) {
       await waitMs(state.renderMode === 'ame' ? 1000 : 1200);
@@ -1229,22 +1304,60 @@
       if (typeof Cep.statFileAsync === 'function') {
         var asyncInfo = await Cep.statFileAsync(state.tempPath);
         if (asyncInfo && asyncInfo.sizeBytes > 0) {
+          sawOutputFile = true;
+          missingPolls = 0;
           el.uploadProgressMeta.textContent = 'Encoding · ' + Format.formatBytes(asyncInfo.sizeBytes) + ' written';
           if (state.renderMode === 'ame') {
             if (asyncInfo.sizeBytes === lastSize) {
               stableCount++;
-              if (stableCount >= 10 && (typeof Cep.isFileUnlockedAsync !== 'function' || await Cep.isFileUnlockedAsync(state.tempPath))) {
-                return state.tempPath;
+              stalledPolls++;
+              if (stableCount >= 10) {
+                var unlocked = typeof Cep.isFileUnlockedAsync !== 'function' || await Cep.isFileUnlockedAsync(state.tempPath);
+                if (unlocked) {
+                  return state.tempPath;
+                }
+                unlockWaitPolls++;
+                if (unlockWaitPolls >= AME_UNLOCK_MAX_POLLS || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS)) {
+                  state.ameStopUnsupported = true;
+                  throw new Error('Adobe Media Encoder output file stayed locked or read-only. Check Adobe Media Encoder, then try again.');
+                }
               }
             } else {
               lastSize = asyncInfo.sizeBytes;
               stableCount = 1;
+              stalledPolls = 0;
+              unlockWaitPolls = 0;
+              lastProgressAt = Date.now();
             }
           }
+        } else if (state.renderMode === 'ame') {
+          if (!sawOutputFile) {
+            missingPolls++;
+            if (missingPolls >= AME_MISSING_MAX_POLLS || (Date.now() - ameStartTime >= AME_MISSING_TIMEOUT_MS)) {
+              state.ameStopUnsupported = true;
+              throw new Error('Timed out waiting for Adobe Media Encoder to create the output file. Check whether the job failed or was cancelled in Adobe Media Encoder.');
+            }
+          } else {
+            stalledPolls++;
+            if (stalledPolls >= 15 || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS)) {
+              state.ameStopUnsupported = true;
+              throw new Error('Adobe Media Encoder output file disappeared before export finished. Check Adobe Media Encoder and try again.');
+            }
+          }
+        }
+      } else if (state.renderMode === 'ame') {
+        missingPolls++;
+        if (missingPolls >= AME_MISSING_MAX_POLLS || (Date.now() - ameStartTime >= AME_MISSING_TIMEOUT_MS)) {
+          state.ameStopUnsupported = true;
+          throw new Error('Timed out waiting for Adobe Media Encoder output file. Check Adobe Media Encoder and try again.');
         }
       }
 
       if (state.renderMode === 'ame') {
+        if (sawOutputFile && (stalledPolls >= AME_STALL_MAX_POLLS || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS))) {
+          state.ameStopUnsupported = true;
+          throw new Error('Adobe Media Encoder export stalled before finishing. Check Adobe Media Encoder and try again.');
+        }
         continue;
       }
 
@@ -1253,8 +1366,8 @@
         throw new Error((statusRes && statusRes.error) || 'Failed checking Adobe Media Encoder progress.');
       }
       var st = statusRes.data || {};
-      if (st.outputPath) {
-        state.tempPath = st.outputPath;
+      if (st.outputPath && String(st.outputPath).trim()) {
+        state.tempPath = String(st.outputPath).trim();
       }
       if (st.status === 'complete') {
         if (typeof Cep.isFileUnlockedAsync === 'function') {
@@ -1303,7 +1416,10 @@
 
       renderedTempPath = await renderFromHost(hostTitle, workAreaOnly, item.id, item.name);
       if (activeTransfer && activeTransfer.cancelled) {
-        Cep.deleteFileSafe(renderedTempPath);
+        await cleanupTempRenderIfSafe(
+          renderedTempPath,
+          Boolean(activeTransfer.ameStopUnsupported || activeTransfer.renderMode === 'ame')
+        );
         return;
       }
 
@@ -1394,20 +1510,21 @@
         var freshCtx = await client.getContext();
         hasMoreVideos = Boolean(freshCtx.hasMoreVideos);
         nextVideosOffset = typeof freshCtx.nextOffset === 'number' ? freshCtx.nextOffset : null;
-        renderStorage(freshCtx.user);
+        renderStorage(selectStorageSource(freshCtx));
         renderFolders(freshCtx.folders);
         renderCutSelector(freshCtx.recentVideos || recentVideos);
         refreshEncodingProgress();
       } catch (_) {}
     } catch (err) {
       hideProgressUI();
+      var isAmeProtected = Boolean(activeTransfer && (activeTransfer.ameStopUnsupported || activeTransfer.renderMode === 'ame'));
       var tempToDelete = renderedTempPath || (activeTransfer && activeTransfer.tempPath);
       if (tempToDelete) {
-        Cep.deleteFileSafe(tempToDelete);
+        await cleanupTempRenderIfSafe(tempToDelete, isAmeProtected);
       }
       if (!err || err.code !== 'CANCELLED') {
         setUploadError((err && err.message) || 'Upload failed.');
-      } else {
+      } else if (!isAmeProtected) {
         announce('Upload cancelled.');
       }
     } finally {
@@ -1446,7 +1563,7 @@
 
     var workspace = data.workspace || null;
     var planSource = (workspace && workspace.plan) || (data.user && data.user.plan);
-    var storageSource = (workspace && typeof workspace.storageLimitBytes === 'number') ? workspace : data.user;
+    var storageSource = selectStorageSource(data);
 
     renderUserIdentity(data.user, workspace);
     el.userPlanBadge.textContent = Format.formatPlanName(planSource);
@@ -1528,21 +1645,22 @@
         return;
       }
 
-      var nextConfig = {
-        apiKey: el.apiKeyInput.value.trim(),
-        apiBaseUrl: Format.normalizeBaseUrl(el.apiBaseInput.value, config.apiBaseUrl),
-        appOrigin: appOrigin(el.appOriginInput.value || config.appOrigin),
-        betaNoticeSeen: config.betaNoticeSeen,
-      };
+      var nextConfig = null;
 
       el.btnLinkAccount.disabled = true;
       el.btnLinkAccount.textContent = 'Linking...';
       setActivityStatus('Linking workspace...');
 
       try {
+        nextConfig = {
+          apiKey: el.apiKeyInput.value.trim(),
+          apiBaseUrl: Format.normalizeBaseUrl(el.apiBaseInput.value, config.apiBaseUrl),
+          appOrigin: appOrigin(el.appOriginInput.value || config.appOrigin),
+          betaNoticeSeen: config.betaNoticeSeen,
+        };
         await connectAndLoadContext(nextConfig);
       } catch (err) {
-        if (err instanceof Api.CrewCutApiError && err.code === 'PLAN_RESTRICTED') {
+        if (err instanceof Api.CrewCutApiError && err.code === 'PLAN_RESTRICTED' && nextConfig) {
           config = Cep.saveConfig(nextConfig);
           el.restrictedPlanBadge.textContent = Format.formatPlanName(err.planId);
           showView('restricted');
@@ -1557,8 +1675,13 @@
     });
 
     el.btnOpenKeysPage.addEventListener('click', function () {
-      var origin = appOrigin(el.appOriginInput.value || config.appOrigin);
-      Cep.openExternalUrl(origin + '/workspace#integrations');
+      setAuthServerError('');
+      try {
+        var origin = appOrigin(el.appOriginInput.value || config.appOrigin);
+        Cep.openExternalUrl(origin + '/workspace#integrations');
+      } catch (err) {
+        setAuthServerError((err && err.message) || 'Enter a valid HTTPS Web App Origin.');
+      }
     });
 
     el.btnComparePlans.addEventListener('click', function () {
@@ -1566,7 +1689,36 @@
     });
 
     function handleUnlink() {
+      commentsRequestSeq++;
+      projectFilesRequestSeq++;
+      stopActiveAudio();
       config = Cep.saveConfig(Object.assign({}, config, { apiKey: '' }));
+      recentVideos = [];
+      hasMoreVideos = false;
+      nextVideosOffset = null;
+      foldersList = [];
+      selectedCutId = '';
+      currentComments = [];
+      encodingProgressMap = {};
+      lastUploadResult = null;
+      syncedCommentIds.clear();
+      lastSyncedContextKey = '';
+      quotaRemainingBytes = Infinity;
+      if (el.uploadResultCard) el.uploadResultCard.hidden = true;
+      if (el.resultCutTitle) el.resultCutTitle.textContent = 'Cut uploaded';
+      if (el.resultReviewUrl) el.resultReviewUrl.textContent = '';
+      if (el.btnLoadMoreCuts) el.btnLoadMoreCuts.hidden = true;
+      if (el.feedbackDeleteConfirm) el.feedbackDeleteConfirm.hidden = true;
+      if (el.btnFeedbackDelete) el.btnFeedbackDelete.setAttribute('aria-expanded', 'false');
+      if (el.syncStatusLine) {
+        el.syncStatusLine.hidden = true;
+        el.syncStatusLine.textContent = '';
+      }
+      setUploadError('');
+      setFeedbackError('');
+      setProjectFilesError('');
+      renderFolders([]);
+      renderCutSelector([]);
       el.apiKeyInput.value = '';
       keyTouched = false;
       setKeyFieldValidity(false);
@@ -1629,19 +1781,43 @@
 
     el.btnUploadCancel.addEventListener('click', async function () {
       if (!activeTransfer) return;
-      activeTransfer.cancelled = true;
-      if (activeTransfer.renderJobId && !activeTransfer.tusHandle) {
-        if (activeTransfer.renderMode === 'ame') {
-          announce('Stopped waiting. If Media Encoder is still encoding, cancel it there.');
+      var transfer = activeTransfer;
+      transfer.cancelled = true;
+      var ameStopUnsupported = false;
+      var ameCancelMessage = '';
+      if (transfer.renderJobId && !transfer.tusHandle) {
+        if (transfer.renderMode === 'ame') {
+          ameStopUnsupported = true;
+          transfer.ameStopUnsupported = true;
+          ameCancelMessage = 'Stopped waiting. If Adobe Media Encoder is still encoding, cancel the job inside Adobe Media Encoder.';
+          setUploadError(ameCancelMessage);
         } else {
-          await Cep.cancelHostRender(activeTransfer.renderJobId);
+          var cancelRes = await Cep.cancelHostRender(transfer.renderJobId);
+          var cancelData = cancelRes && cancelRes.data ? cancelRes.data : null;
+          if (
+            (cancelData && cancelData.ameStopSupported === false) ||
+            (currentHost && currentHost.host === 'PPRO')
+          ) {
+            ameStopUnsupported = true;
+            transfer.ameStopUnsupported = true;
+            ameCancelMessage = (cancelData && cancelData.message) ||
+              'Stopped waiting. Cancel the active job inside Adobe Media Encoder to stop encoding.';
+            setUploadError(ameCancelMessage);
+          }
         }
       }
-      if (activeTransfer.tusHandle) {
-        await activeTransfer.tusHandle.cancel();
+      if (transfer.tusHandle) {
+        await transfer.tusHandle.cancel();
       }
-      if (activeTransfer.tempPath) {
-        Cep.deleteFileSafe(activeTransfer.tempPath);
+      if (transfer.tempPath && !transfer.tusHandle) {
+        var protectAme = ameStopUnsupported || transfer.ameStopUnsupported;
+        var deleted = await cleanupTempRenderIfSafe(transfer.tempPath, protectAme);
+        if (protectAme && !deleted && typeof Cep.statFileAsync === 'function') {
+          var stillThere = await Cep.statFileAsync(transfer.tempPath);
+          if (stillThere && stillThere.exists) {
+            setUploadError(ameCancelMessage + ' Temp file is still in use and was not deleted.');
+          }
+        }
       }
     });
 
@@ -1670,6 +1846,7 @@
     el.feedbackCutSelect.addEventListener('change', function () {
       selectedCutId = el.feedbackCutSelect.value;
       if (el.feedbackDeleteConfirm) el.feedbackDeleteConfirm.hidden = true;
+      if (el.btnFeedbackDelete) el.btnFeedbackDelete.setAttribute('aria-expanded', 'false');
       loadCommentsForSelectedCut();
     });
 
@@ -1700,10 +1877,17 @@
       el.btnFeedbackDelete.addEventListener('click', function () {
         if (!getSelectedCut()) return;
         el.feedbackDeleteConfirm.hidden = false;
+        el.btnFeedbackDelete.setAttribute('aria-expanded', 'true');
+        announce('Delete this cut permanently? Choose Confirm to delete or Cancel.');
+        if (el.btnFeedbackDeleteCancel && typeof el.btnFeedbackDeleteCancel.focus === 'function') {
+          el.btnFeedbackDeleteCancel.focus();
+        }
       });
       if (el.btnFeedbackDeleteCancel) {
         el.btnFeedbackDeleteCancel.addEventListener('click', function () {
           el.feedbackDeleteConfirm.hidden = true;
+          el.btnFeedbackDelete.setAttribute('aria-expanded', 'false');
+          if (typeof el.btnFeedbackDelete.focus === 'function') el.btnFeedbackDelete.focus();
         });
       }
       if (el.btnFeedbackDeleteConfirm) {
@@ -1718,13 +1902,17 @@
               throw new Error(delRes.message || 'You do not have permission to delete this cut, or it could not be deleted.');
             }
             el.feedbackDeleteConfirm.hidden = true;
+            el.btnFeedbackDelete.setAttribute('aria-expanded', 'false');
             recentVideos = recentVideos.filter(function (v) { return v.id !== cut.id; });
+            if (typeof nextVideosOffset === 'number' && nextVideosOffset > 0) {
+              nextVideosOffset = Math.max(0, nextVideosOffset - 1);
+            }
             selectedCutId = recentVideos.length ? recentVideos[0].id : '';
             renderCutSelector(recentVideos);
             await loadCommentsForSelectedCut();
             try {
               var refreshed = await makeClient().getContext();
-              renderStorage((refreshed.workspace && typeof refreshed.workspace.storageLimitBytes === 'number') ? refreshed.workspace : refreshed.user);
+              renderStorage(selectStorageSource(refreshed));
             } catch (_) {}
           } catch (err) {
             setFeedbackError(formatClientError(err, 'Could not delete cut.'));
@@ -1782,12 +1970,17 @@
           await loadProjectFilesForSelectedFolder();
           try {
             var refreshed = await client.getContext();
-            renderStorage((refreshed.workspace && typeof refreshed.workspace.storageLimitBytes === 'number') ? refreshed.workspace : refreshed.user);
+            renderStorage(selectStorageSource(refreshed));
           } catch (_) {}
         } catch (err) {
-          setProjectFilesError(formatClientError(err, 'Project file upload failed.'));
+          var isTimeout = err && (err.code === 'UPLOAD_TIMEOUT' || err.code === 'ETIMEDOUT' || /timed?\s*out/i.test(String(err.message || '')));
+          setProjectFilesError(
+            isTimeout
+              ? 'Companion file upload timed out. Check your connection and try again.'
+              : formatClientError(err, 'Project file upload failed.')
+          );
         } finally {
-          el.btnUploadProjectFile.disabled = false;
+          el.btnUploadProjectFile.disabled = !resolveRootProjectId(el.uploadFolderSelect.value);
           el.btnUploadProjectFile.textContent = 'Upload file';
         }
       });
@@ -1841,17 +2034,30 @@
           return;
         }
         var data = res.data || {};
-        currentComments.forEach(function (c) {
-          if (c && c.id && c.timecodeSeconds !== null && c.timecodeSeconds !== undefined) {
-            syncedCommentIds.add(c.id);
-          }
-        });
         var added = Number(data.added || 0);
         var skipped = Number(data.skipped || 0);
         var skippedGeneral = Number(data.skippedGeneral || 0);
-        var summary = added > 0
-          ? ('Added ' + added + (added === 1 ? ' marker' : ' markers') + (skipped > 0 ? ' (' + skipped + ' already synced)' : ''))
-          : ('All ' + skipped + (skipped === 1 ? ' timestamped marker' : ' timestamped markers') + ' already synced');
+        if (Array.isArray(data.syncedIds)) {
+          data.syncedIds.forEach(function (id) {
+            if (id !== null && id !== undefined && String(id) !== '') {
+              syncedCommentIds.add(String(id));
+            }
+          });
+        } else if (added > 0 || skipped > 0) {
+          currentComments.forEach(function (c) {
+            if (c && c.id && isValidSyncTimecode(c.timecodeSeconds)) {
+              syncedCommentIds.add(String(c.id));
+            }
+          });
+        }
+        var summary;
+        if (added > 0) {
+          summary = 'Added ' + added + (added === 1 ? ' marker' : ' markers') + (skipped > 0 ? ' (' + skipped + ' already synced)' : '');
+        } else if (skipped > 0) {
+          summary = 'All ' + skipped + (skipped === 1 ? ' timestamped marker' : ' timestamped markers') + ' already synced';
+        } else {
+          summary = 'No markers were synced';
+        }
         if (skippedGeneral > 0) {
           summary += ' · ' + skippedGeneral + ' general skipped';
         }
@@ -1957,6 +2163,7 @@
 
   function initClickSparks() {
     document.addEventListener('click', function (e) {
+      if (root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       var btn = e.target && e.target.closest('button, .btn, .timecode-btn, .tab-btn');
       if (!btn || btn.disabled) return;
 

@@ -156,151 +156,6 @@ function __ccPproGetContext() {
 var __ccPproJobs = __ccPproJobs || {};
 var __ccPproJobOrder = __ccPproJobOrder || [];
 var __ccPproEncoderBound = __ccPproEncoderBound || false;
-var __ccPproCachedPresetPath = __ccPproCachedPresetPath || "";
-
-function __ccPproScanPresetFolder(folderObj, depth, onlyCrewCut) {
-  var entries;
-  var i;
-  var entry;
-  var nameLower;
-  var subMatch;
-  var fallbackMatch = "";
-
-  if (!folderObj || !folderObj.exists || depth > 3) {
-    return "";
-  }
-
-  try {
-    entries = folderObj.getFiles();
-  } catch (eFiles) {
-    return "";
-  }
-
-  if (!entries) {
-    return "";
-  }
-
-  for (i = 0; i < entries.length; i++) {
-    entry = entries[i];
-    if (entry instanceof File) {
-      nameLower = decodeURI(String(entry.name || "")).toLowerCase();
-      if (nameLower.indexOf(".epr", nameLower.length - 4) !== -1) {
-        if (nameLower.indexOf("crewcut") !== -1) {
-          return entry.fsName;
-        }
-        if (onlyCrewCut) {
-          continue;
-        }
-        if (nameLower.indexOf("match source - high bitrate") !== -1) {
-          return entry.fsName;
-        }
-        if (
-          !fallbackMatch &&
-          (nameLower.indexOf("25mbps") !== -1 ||
-            nameLower.indexOf("25 mbps") !== -1 ||
-            nameLower.indexOf("match source") !== -1 ||
-            nameLower.indexOf("youtube 1080p") !== -1 ||
-            nameLower.indexOf("h.264") !== -1 ||
-            nameLower.indexOf("h264") !== -1)
-        ) {
-          fallbackMatch = entry.fsName;
-        }
-      }
-    }
-  }
-
-  if (fallbackMatch) {
-    return fallbackMatch;
-  }
-
-  for (i = 0; i < entries.length; i++) {
-    entry = entries[i];
-    if (entry instanceof Folder) {
-      subMatch = __ccPproScanPresetFolder(entry, depth + 1, onlyCrewCut);
-      if (subMatch) {
-        return subMatch;
-      }
-    }
-  }
-
-  return "";
-}
-
-function __ccPproFindH264Preset() {
-  if (__ccPproCachedPresetPath) {
-    try {
-      if (new File(__ccPproCachedPresetPath).exists) {
-        return __ccPproCachedPresetPath;
-      }
-    } catch (eCache) {}
-    __ccPproCachedPresetPath = "";
-  }
-  var userCandidates = [];
-  var sysCandidates = [];
-  var appFolder = app && app.path ? new Folder(app.path) : null;
-  var adobeRoot = appFolder ? appFolder.parent : null;
-  var docsAdobe = typeof Folder !== "undefined" && Folder.myDocuments
-    ? new Folder(Folder.myDocuments.fsName + "/Adobe")
-    : null;
-  var docsEntries;
-  var docName;
-  var adobeSiblings;
-  var i;
-  var found;
-
-  if (docsAdobe && docsAdobe.exists) {
-    try {
-      docsEntries = docsAdobe.getFiles();
-      for (i = 0; i < docsEntries.length; i++) {
-        if (docsEntries[i] instanceof Folder) {
-          docName = decodeURI(String(docsEntries[i].name || "")).toLowerCase();
-          if (docName.indexOf("media encoder") !== -1 || docName.indexOf("premiere") !== -1) {
-            userCandidates.push(new Folder(docsEntries[i].fsName + "/Presets"));
-          }
-        }
-      }
-    } catch (eDocs) {}
-  }
-
-  for (i = 0; i < userCandidates.length; i++) {
-    found = __ccPproScanPresetFolder(userCandidates[i], 0, true);
-    if (found) {
-      __ccPproCachedPresetPath = found;
-      return found;
-    }
-  }
-
-  if (appFolder) {
-    sysCandidates.push(new Folder(appFolder.fsName + "/MediaIO/systempresets"));
-    if (appFolder.parent) {
-      sysCandidates.push(new Folder(appFolder.parent.fsName + "/MediaIO/systempresets"));
-    }
-  }
-
-  if (adobeRoot && adobeRoot.exists) {
-    try {
-      adobeSiblings = adobeRoot.getFiles();
-      for (i = 0; i < adobeSiblings.length; i++) {
-        if (
-          adobeSiblings[i] instanceof Folder &&
-          decodeURI(String(adobeSiblings[i].name || "")).toLowerCase().indexOf("media encoder") !== -1
-        ) {
-          sysCandidates.push(new Folder(adobeSiblings[i].fsName + "/MediaIO/systempresets"));
-        }
-      }
-    } catch (eSib) {}
-  }
-
-  for (i = 0; i < sysCandidates.length; i++) {
-    found = __ccPproScanPresetFolder(sysCandidates[i], 0, false);
-    if (found) {
-      __ccPproCachedPresetPath = found;
-      return found;
-    }
-  }
-
-  return "";
-}
 
 function __ccPproNormalizePath(p) {
   return String(p || "").replace(/\\/g, "/").toLowerCase();
@@ -380,11 +235,12 @@ function __ccPproStartRender(outputPath, workAreaOnly, targetId, presetPathArg) 
     throw new Error("Adobe Media Encoder bridge is unavailable in this Premiere Pro session.");
   }
 
-  presetPath = presetPathArg ? String(presetPathArg) : __ccPproFindH264Preset();
+  presetPath = typeof presetPathArg === "string"
+    ? presetPathArg.replace(/^\s+|\s+$/g, "")
+    : "";
   if (!presetPath) {
-    throw new Error("Could not locate an Adobe H.264 (.epr) preset. Use Browse/Drop to upload an exported file.");
+    throw new Error("Could not locate an Adobe H.264 (.epr) preset path. Pass a valid preset from CrewCutCep.findH264PresetAsync or use Browse/Drop to upload an exported file.");
   }
-  __ccPproCachedPresetPath = presetPath;
 
   outFile = new File(outputPath);
   if (outFile.parent && !outFile.parent.exists) {
@@ -469,12 +325,19 @@ function __ccPproGetRenderStatus(jobId) {
   };
 }
 
+/* ExtendScript cannot halt an already-queued Adobe Media Encoder job; this
+   only marks CrewCut's tracked record as cancelled so polling stops. */
 function __ccPproCancelRender(jobId) {
   var key = String(jobId || "");
   if (__ccPproJobs[key]) {
     __ccPproJobs[key].status = "cancelled";
   }
-  return { jobId: key, status: "cancelled" };
+  return {
+    jobId: key,
+    status: "cancelled",
+    ameStopSupported: false,
+    message: "ExtendScript cannot stop an already-queued Adobe Media Encoder job. Cancel it manually in Adobe Media Encoder."
+  };
 }
 
 function __ccPproGetSeqTiming(seq) {
@@ -528,6 +391,8 @@ function __ccPproSyncMarkers(comments, targetId) {
   var added = 0;
   var skipped = 0;
   var skippedGeneral = 0;
+  var syncedIds = [];
+  var syncedMap = {};
 
   if (!proj || !seq) {
     throw new Error("Open an active sequence in Premiere Pro to sync markers.");
@@ -555,17 +420,17 @@ function __ccPproSyncMarkers(comments, targetId) {
     if (!id) {
       continue;
     }
-    if (existing[id]) {
+    if (existing[id] === true) {
       skipped++;
-      continue;
-    }
-    if (item.timecodeSeconds === null || typeof item.timecodeSeconds === "undefined" || item.timecodeSeconds === "") {
-      skippedGeneral++;
+      if (syncedMap[id] !== true) {
+        syncedMap[id] = true;
+        syncedIds.push(id);
+      }
       continue;
     }
 
-    t = Number(item.timecodeSeconds);
-    if (isNaN(t) || t < 0) {
+    t = __ccParseTimecodeSeconds(item.timecodeSeconds);
+    if (t === null) {
       skippedGeneral++;
       continue;
     }
@@ -583,11 +448,18 @@ function __ccPproSyncMarkers(comments, targetId) {
     }
 
     mk = markers.createMarker(timing.zeroSeconds + t);
+    if (!mk) {
+      continue;
+    }
     mk.name = "CrewCut: " + String(item.author || item.authorName || "Client") + (hasVoice ? " [Voice]" : "");
     mk.comments = bodyText + "\n[cc:" + id + "]";
     existing[id] = true;
+    if (syncedMap[id] !== true) {
+      syncedMap[id] = true;
+      syncedIds.push(id);
+    }
     added++;
   }
 
-  return { added: added, skipped: skipped, skippedGeneral: skippedGeneral };
+  return { added: added, skipped: skipped, skippedGeneral: skippedGeneral, syncedIds: syncedIds };
 }

@@ -57,7 +57,7 @@
   function computeQuotaStats(usedBytes, limitBytes) {
     var used = Math.max(0, Number(usedBytes) || 0);
     var limit = Math.max(0, Number(limitBytes) || 0);
-    var remaining = Math.max(0, limit - used);
+    var remaining = limit > 0 ? Math.max(0, limit - used) : null;
     var usedPercent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
     var status = usedPercent >= 90 ? 'critical' : usedPercent >= 75 ? 'warning' : 'normal';
     return {
@@ -69,8 +69,22 @@
     };
   }
 
+  function isLoopbackHost(hostname) {
+    var host = String(hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  }
+
   function normalizeBaseUrl(url, fallback) {
     var raw = typeof url === 'string' && url.trim() ? url.trim() : fallback;
+    var parsed;
+    try {
+      parsed = new URL(raw);
+    } catch (_) {
+      throw new Error('Invalid URL: ' + String(raw || ''));
+    }
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) {
+      throw new Error('URL must use https:// (or http:// for localhost).');
+    }
     return raw.replace(/\/+$/, '');
   }
 

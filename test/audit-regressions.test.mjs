@@ -199,9 +199,82 @@ test('aeft.jsx cleans up Render Queue on setup error, queues in AME when availab
     ctxMarker
   ));
   assert.equal(syncRes.data.added, 0);
+  assert.deepEqual(syncRes.data.syncedIds, []);
+
+  // 4. Invalid/empty/negative/non-finite/bool/object timecodes must be rejected without coercing "" to 0
+  const placedTimes = [];
+  const compTcCheck = Object.assign(new CompItem(), {
+    id: 3, name: 'TC', duration: 20, frameRate: 24,
+    markerProperty: {
+      numKeys: 0,
+      setValueAtTime(t) { placedTimes.push(t); },
+    },
+  });
+  const ctxTc = vm.createContext({
+    CompItem,
+    MarkerValue: function (c) { this.comment = c; this.chapter = ''; },
+    app: { beginUndoGroup() {}, endUndoGroup() {}, project: { activeItem: compTcCheck } },
+  });
+  vm.runInContext(commonSrc, ctxTc);
+  vm.runInContext(aeftSrc, ctxTc);
+  const badRes = JSON.parse(vm.runInContext(
+    '__ccOk(__ccAeftSyncMarkers([' +
+      '{ id: "b1", timecodeSeconds: "", text: "empty" },' +
+      '{ id: "b2", timecodeSeconds: "   ", text: "ws" },' +
+      '{ id: "b3", timecodeSeconds: -1, text: "neg" },' +
+      '{ id: "b4", timecodeSeconds: NaN, text: "nan" },' +
+      '{ id: "b5", timecodeSeconds: Infinity, text: "inf" },' +
+      '{ id: "b6", timecodeSeconds: true, text: "bool" },' +
+      '{ id: "b7", timecodeSeconds: null, text: "null" },' +
+      '{ id: "b8", timecodeSeconds: {}, text: "obj" },' +
+      '{ id: "b9", timecodeSeconds: [], text: "arr" },' +
+      '{ id: "ok0", timecodeSeconds: 0, text: "zero" },' +
+      '{ id: "ok5", timecodeSeconds: "5.5", text: "strnum" }' +
+    ']))',
+    ctxTc
+  ));
+  assert.deepEqual(badRes.data, { added: 2, skipped: 0, skippedGeneral: 9, syncedIds: ['ok0', 'ok5'] });
+  assert.deepEqual(placedTimes, [0, 5.5]);
+
+  // 5. AE Lossless fallback uses .avi on Windows and .mov on macOS (never .mp4)
+  for (const [osStr, expectedExt] of [['Windows 10/64 10.0', '.avi'], ['Macintosh OS 14.0', '.mov']]) {
+    let writtenPath = '';
+    const ctxLossless = vm.createContext({
+      $: { os: osStr },
+      CompItem,
+      RQItemStatus,
+      File: function (p) { this.fsName = p; this.exists = true; this.length = 2048; this.parent = { exists: true, create() {} }; },
+      app: {
+        project: {
+          activeItem: comp,
+          renderQueue: {
+            rendering: false, numItems: 0,
+            items: {
+              add: () => ({
+                removed: false, remove() { this.removed = true; }, applyTemplate() {},
+                outputModule: () => ({
+                  templates: ['Lossless'],
+                  get file() { return new FakeFile(writtenPath); },
+                  set file(f) { writtenPath = f.fsName; },
+                  applyTemplate() {},
+                }),
+              }),
+            },
+            render() {},
+          },
+        },
+      },
+    });
+    vm.runInContext(commonSrc, ctxLossless);
+    vm.runInContext(aeftSrc, ctxLossless);
+    const resLossless = JSON.parse(vm.runInContext('__ccOk(__ccAeftRenderComp("C:/tmp/cut.mp4", false))', ctxLossless));
+    assert.equal(resLossless.data.template, 'Lossless');
+    assert.equal(resLossless.data.outputPath, 'C:/tmp/cut' + expectedExt);
+    assert.equal(writtenPath, 'C:/tmp/cut' + expectedExt);
+  }
 });
 
-test('ppro.jsx ignores unrelated AME errors, requires both bindings, caches presets, and uses longer fallback polls', () => {
+test('ppro.jsx ignores unrelated AME errors, requires both bindings, reports cancel limitation, and uses longer fallback polls', () => {
   const commonSrc = fs.readFileSync(path.join(repoRoot, 'host', 'common.jsx'), 'utf8');
   const pproSrc = fs.readFileSync(path.join(repoRoot, 'host', 'ppro.jsx'), 'utf8');
 
@@ -243,15 +316,25 @@ test('ppro.jsx ignores unrelated AME errors, requires both bindings, caches pres
   vm.runInContext(commonSrc, ctx);
   vm.runInContext(pproSrc, ctx);
 
-  vm.runInContext('__ccPproStartRender("C:/tmp/out.mp4", false)', ctx);
-  const firstScanCount = scanCount;
+  const presetPath = 'C:/Adobe/Premiere/MediaIO/systempresets/Match Source - High bitrate.epr';
+  vm.runInContext(`__ccPproStartRender("C:/tmp/out.mp4", false, "", "${presetPath}")`, ctx);
   // Unrelated AME failure must NOT fail CrewCut's job-1
   listeners.onEncoderJobError('someone-else-99', 'Unrelated failure');
   assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-1"))', ctx)).data.status, 'rendering');
 
-  // Second render reuses cached preset without rescanning folders
-  vm.runInContext('__ccPproStartRender("C:/tmp/out.mp4", false)', ctx);
-  assert.equal(scanCount, firstScanCount);
+  // Second render succeeds cleanly with explicit presetPathArg (no host-side scan required)
+  vm.runInContext(`__ccPproStartRender("C:/tmp/out.mp4", false, "", "${presetPath}")`, ctx);
+  assert.equal(scanCount, 0);
+
+  // Audit #13: empty presetPathArg throws instead of running a duplicate host-side scan
+  assert.throws(() => vm.runInContext('__ccPproStartRender("C:/tmp/out.mp4", false, "", "")', ctx), /preset/i);
+  assert.equal(scanCount, 0);
+
+  // Audit #4: cancel clearly reports AME cannot be stopped from ExtendScript
+  const cancelRes = JSON.parse(vm.runInContext('__ccOk(__ccPproCancelRender("job-1"))', ctx));
+  assert.equal(cancelRes.data.status, 'cancelled');
+  assert.equal(cancelRes.data.ameStopSupported, false);
+  assert.match(cancelRes.data.message, /Media Encoder/i);
 
   // If onEncoderJobError fails to bind, fallback polling stays active instead of hanging forever
   const ctxHalfBind = vm.createContext({
@@ -269,7 +352,7 @@ test('ppro.jsx ignores unrelated AME errors, requires both bindings, caches pres
   });
   vm.runInContext(commonSrc, ctxHalfBind);
   vm.runInContext(pproSrc, ctxHalfBind);
-  vm.runInContext('__ccPproStartRender("C:/tmp/out.mp4", false)', ctxHalfBind);
+  vm.runInContext(`__ccPproStartRender("C:/tmp/out.mp4", false, "", "${presetPath}")`, ctxHalfBind);
   // 4 identical polls must NOT prematurely mark complete (must require >= 12)
   for (let i = 0; i < 4; i++) {
     assert.equal(JSON.parse(vm.runInContext('__ccOk(__ccPproGetRenderStatus("job-hb"))', ctxHalfBind)).data.status, 'rendering');
@@ -405,6 +488,9 @@ test('cepBridge.js writes config.json atomically and finds presets asynchronousl
 
     const found = await ctx.CrewCutCep.findH264PresetAsync(tmpDir);
     assert.equal(found, presetFile);
+    // Calling again hits the cached preset path even if another lookup path is passed
+    const foundCached = await ctx.CrewCutCep.findH264PresetAsync(path.join(tmpDir, 'nonexistent'));
+    assert.equal(foundCached, presetFile);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -472,10 +558,774 @@ test('api.js supports replies, deletes, encoding progress, companion files, allo
   vm.runInContext(commonSrc, pproCtx);
   vm.runInContext(pproSrc, pproCtx);
   const res = JSON.parse(vm.runInContext(
-    '__ccOk(__ccPproSyncMarkers([{ id: "g1", timecodeSeconds: null, text: "Overall note" }, { id: "t1", timecodeSeconds: 5, author: "Zoe", text: "Cut", imageUrls: ["https://x/1.png", "https://x/2.png"] }]))',
+    '__ccOk(__ccPproSyncMarkers([' +
+      '{ id: "g1", timecodeSeconds: null, text: "Overall note" },' +
+      '{ id: "g2", timecodeSeconds: "", text: "Empty string" },' +
+      '{ id: "g3", timecodeSeconds: -2, text: "Negative" },' +
+      '{ id: "g4", timecodeSeconds: NaN, text: "Not a number" },' +
+      '{ id: "t1", timecodeSeconds: 5, author: "Zoe", text: "Cut", imageUrls: ["https://x/1.png", "https://x/2.png"] }' +
+    ']))',
     pproCtx
   ));
-  assert.deepEqual(res.data, { added: 1, skipped: 0, skippedGeneral: 1 });
+  assert.deepEqual(res.data, { added: 1, skipped: 0, skippedGeneral: 4, syncedIds: ['t1'] });
   assert.equal(created.length, 1);
   assert.match(created[0].comments, /2 images attached in Review/);
+});
+
+function createAppHarness({ apiClient = {}, cep = {}, uploader = {}, runInit = false, setTimeoutImpl = () => 0, hook = '' } = {}) {
+  const Api = require('../client/lib/api.js');
+  const Format = require('../client/lib/format.js');
+  const appSrc = fs.readFileSync(path.join(repoRoot, 'client', 'app.js'), 'utf8');
+  const elements = new Map();
+  const makeEl = (tag = 'DIV') => {
+    const attrs = new Map();
+    const classes = new Set();
+    return {
+      tagName: tag,
+      value: '',
+      textContent: '',
+      innerHTML: '',
+      checked: false,
+      hidden: false,
+      disabled: false,
+      title: '',
+      type: '',
+      options: [],
+      children: [],
+      listeners: {},
+      style: { setProperty() {} },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c);
+            return true;
+          }
+          if (force) classes.add(c);
+          else classes.delete(c);
+          return !!force;
+        },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      addEventListener(evt, fn) { (this.listeners[evt] = this.listeners[evt] || []).push(fn); },
+      async trigger(evt, evObj = {}) {
+        const list = this.listeners[evt] || [];
+        let out;
+        for (const fn of list) out = await fn(evObj);
+        return out;
+      },
+      append(...nodes) { this.children.push(...nodes); this.options.push(...nodes); },
+      appendChild(node) { this.children.push(node); this.options.push(node); return node; },
+      contains() { return false; },
+      focus() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+  };
+  const doc = {
+    body: makeEl('BODY'),
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, makeEl('DIV'));
+      return elements.get(id);
+    },
+    createElement(tag) { return makeEl(String(tag || 'DIV').toUpperCase()); },
+    createTextNode(t) { return { textContent: t }; },
+    querySelector() { return makeEl('DIV'); },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+  const defaultCep = Object.assign({
+    loadConfig: () => ({ apiKey: 'cc_live_0123456789abcdef', apiBaseUrl: 'https://example.supabase.co/functions/v1', appOrigin: 'https://app.crewcut.in', betaNoticeSeen: true }),
+    saveConfig: (c) => Object.assign({}, c),
+    getHostEnvironment: () => ({ inCep: true, host: 'PPRO', hostLabel: 'Premiere Pro', appVersion: '25.0' }),
+    getHostContext: async () => ({ inCep: true, host: 'PPRO', hostLabel: 'Premiere Pro', appVersion: '25.0', hasProject: false, items: [] }),
+    deleteFileSafe: () => true,
+    openExternalUrl() {},
+    copyText: async () => true,
+  }, cep);
+
+  const ctx = {
+    URL,
+    Set,
+    Promise,
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Boolean,
+    Error,
+    RegExp,
+    JSON,
+    setTimeout: setTimeoutImpl,
+    clearTimeout() {},
+    document: doc,
+    window: { addEventListener() {}, localStorage: { getItem: () => 'true', setItem() {} } },
+    localStorage: { getItem: () => 'true', setItem() {} },
+    CrewCutFormat: Format,
+    CrewCutApi: {
+      DEFAULT_APP_ORIGIN: 'https://app.crewcut.in',
+      CrewCutApiError: Api.CrewCutApiError,
+      createApiClient: () => apiClient,
+    },
+    CrewCutCep: defaultCep,
+    CrewCutUploader: uploader,
+  };
+  vm.createContext(ctx);
+  const replacement = `${hook}\n${runInit ? '  init();' : '  bindEvents();'}`;
+  vm.runInContext(appSrc.replace('  init();', replacement), ctx);
+  return { ctx, elements, el: (id) => doc.getElementById(id) };
+}
+
+test('Audit #15: connectAndLoadContext routes workspace storage safely and avoids zero-limit lockout', async () => {
+  const Format = require('../client/lib/format.js');
+  const GB = Format.BYTES_PER_GB;
+  let nextContext = null;
+
+  const h = createAppHarness({
+    apiClient: {
+      getContext: async () => nextContext,
+      getComments: async () => ({ comments: [] }),
+      getEncodingProgress: async () => ({ progress: {} }),
+    },
+    hook: `
+      root.__test = {
+        connect: connectAndLoadContext,
+        remaining: function () { return quotaRemainingBytes; },
+      };
+    `,
+  });
+
+  // 1. Positive workspace.storageLimitBytes takes precedence over user quota
+  nextContext = {
+    user: { email: 'ed@crewcut.in', plan: 'plus', storageUsedBytes: 2 * GB, storageLimitBytes: 75 * GB },
+    workspace: { id: 'ws-1', name: 'Studio Team', role: 'owner', plan: 'studio', storageUsedBytes: 10 * GB, storageLimitBytes: 150 * GB },
+    folders: [],
+    recentVideos: [],
+  };
+  await h.ctx.__test.connect({ apiKey: 'cc_live_0123456789abcdef', appOrigin: 'https://app.crewcut.in' });
+  assert.equal(h.el('user-plan-badge').textContent, 'Studio');
+  assert.equal(h.el('storage-numbers').textContent, '10 GB / 150 GB');
+  assert.equal(h.ctx.__test.remaining(), 140 * GB);
+
+  // 2. workspace.storageLimitBytes === 0 falls back to positive user.storageLimitBytes (no lockout)
+  nextContext = {
+    user: { email: 'ed@crewcut.in', plan: 'plus', storageUsedBytes: 5 * GB, storageLimitBytes: 75 * GB },
+    workspace: { id: 'ws-2', name: 'Zero Limit WS', role: 'member', plan: 'plus', storageUsedBytes: 0, storageLimitBytes: 0 },
+    folders: [],
+    recentVideos: [],
+  };
+  await h.ctx.__test.connect({ apiKey: 'cc_live_0123456789abcdef', appOrigin: 'https://app.crewcut.in' });
+  assert.equal(h.el('storage-numbers').textContent, '5 GB / 75 GB');
+  assert.equal(h.ctx.__test.remaining(), 70 * GB);
+
+  // 3. When both workspace and user report storageLimitBytes === 0, remainingBytes is null (not 0 lockout)
+  nextContext = {
+    user: { email: 'ed@crewcut.in', plan: 'plus', storageUsedBytes: 0, storageLimitBytes: 0 },
+    workspace: { id: 'ws-3', name: 'Unknown Quota WS', role: 'member', plan: 'plus', storageUsedBytes: 0, storageLimitBytes: 0 },
+    folders: [],
+    recentVideos: [],
+  };
+  await h.ctx.__test.connect({ apiKey: 'cc_live_0123456789abcdef', appOrigin: 'https://app.crewcut.in' });
+  assert.equal(h.ctx.__test.remaining(), null);
+
+  // 4. Missing workspace falls back cleanly to user quota
+  nextContext = {
+    user: { email: 'ed@crewcut.in', plan: 'starter', storageUsedBytes: 1 * GB, storageLimitBytes: 25 * GB },
+    workspace: null,
+    folders: [],
+    recentVideos: [],
+  };
+  await h.ctx.__test.connect({ apiKey: 'cc_live_0123456789abcdef', appOrigin: 'https://app.crewcut.in' });
+  assert.equal(h.el('user-plan-badge').textContent, 'Starter');
+  assert.equal(h.el('storage-numbers').textContent, '1 GB / 25 GB');
+  assert.equal(h.ctx.__test.remaining(), 24 * GB);
+});
+
+test('Audit #15: delete confirmation keeps cut listed and displays error when deleteVideo returns success:false', async () => {
+  let deleteResult = { success: false, message: 'Permission denied' };
+  const h = createAppHarness({
+    apiClient: {
+      deleteVideo: async () => deleteResult,
+      getComments: async () => ({ comments: [] }),
+    },
+    hook: `
+      root.__test = {
+        setState: function (videos, offset) {
+          recentVideos = videos.slice();
+          selectedCutId = videos[0] ? videos[0].id : '';
+          nextVideosOffset = offset;
+          renderCutSelector(recentVideos);
+        },
+        getVideos: function () { return recentVideos.slice(); },
+        getOffset: function () { return nextVideosOffset; },
+      };
+    `,
+  });
+
+  h.ctx.__test.setState([{ id: 'v1', title: 'Cut 1', duration_s: 12 }, { id: 'v2', title: 'Cut 2', duration_s: 20 }], 50);
+  h.el('feedback-delete-confirm').hidden = false;
+
+  await h.el('btn-feedback-delete-confirm').trigger('click');
+  assert.deepEqual(h.ctx.__test.getVideos().map((v) => v.id), ['v1', 'v2']);
+  assert.equal(h.ctx.__test.getOffset(), 50);
+  assert.equal(h.el('feedback-error').hidden, false);
+  assert.equal(h.el('feedback-error').textContent, 'Permission denied');
+  assert.equal(h.el('btn-feedback-delete-confirm').disabled, false);
+
+  // Fallback message when server returns { success: false } without message
+  deleteResult = { success: false };
+  await h.el('btn-feedback-delete-confirm').trigger('click');
+  assert.deepEqual(h.ctx.__test.getVideos().map((v) => v.id), ['v1', 'v2']);
+  assert.equal(h.el('feedback-error').hidden, false);
+  assert.match(h.el('feedback-error').textContent, /permission|could not be deleted/i);
+});
+
+test('Audit #5, #8, #12: cepBridge handles read-only files, retries failed host script load, and times out uploadFileStream', async () => {
+  const { EventEmitter } = require('node:events');
+  const formatSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'format.js'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'api.js'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'cepBridge.js'), 'utf8');
+
+  const loadBridge = (nodeReq, cepRuntime = null) => {
+    const fakeWindow = {
+      __adobe_cep__: cepRuntime || { getSystemPath: () => '/ext' },
+      cep_node: { require: nodeReq },
+    };
+    const ctx = vm.createContext({
+      window: fakeWindow,
+      URL, Promise, AbortController, Buffer, setTimeout, clearTimeout,
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    });
+    vm.runInContext(formatSrc, ctx);
+    vm.runInContext(apiSrc, ctx);
+    vm.runInContext(bridgeSrc, ctx);
+    return ctx.CrewCutCep;
+  };
+
+  // Audit #5: isFileUnlockedAsync
+  const makeUnlockBridge = ({ platform, openErrCode, mode, readErrCode = null }) => {
+    const nodeReq = (mod) => {
+      if (mod === 'os') return { platform: () => platform };
+      if (mod === 'fs') {
+        return {
+          open(p, flags, cb) {
+            if (flags === 'r+') {
+              if (openErrCode) return cb(Object.assign(new Error(openErrCode), { code: openErrCode }));
+              return cb(null, 1);
+            }
+            if (readErrCode) return cb(Object.assign(new Error(readErrCode), { code: readErrCode }));
+            return cb(null, 2);
+          },
+          stat(p, cb) { cb(null, { mode }); },
+          close(fd, cb) { cb(null); },
+        };
+      }
+      throw new Error('unexpected ' + mod);
+    };
+    return loadBridge(nodeReq);
+  };
+
+  // Read-only file on Windows & macOS resolves true (does not stall forever)
+  assert.equal(await makeUnlockBridge({ platform: 'win32', openErrCode: 'EACCES', mode: 0o100444 }).isFileUnlockedAsync('/a.mov'), true);
+  assert.equal(await makeUnlockBridge({ platform: 'win32', openErrCode: 'EPERM', mode: 0o100444 }).isFileUnlockedAsync('/a.mov'), true);
+  assert.equal(await makeUnlockBridge({ platform: 'darwin', openErrCode: 'EACCES', mode: 0o100444 }).isFileUnlockedAsync('/a.mov'), true);
+  // Windows writable file with EPERM/EACCES is still locked
+  assert.equal(await makeUnlockBridge({ platform: 'win32', openErrCode: 'EPERM', mode: 0o100644 }).isFileUnlockedAsync('/a.mov'), false);
+  assert.equal(await makeUnlockBridge({ platform: 'win32', openErrCode: 'EACCES', mode: 0o100644 }).isFileUnlockedAsync('/a.mov'), false);
+  // EBUSY/EAGAIN/ENOENT stay locked
+  assert.equal(await makeUnlockBridge({ platform: 'darwin', openErrCode: 'EBUSY', mode: 0o100644 }).isFileUnlockedAsync('/a.mov'), false);
+  assert.equal(await makeUnlockBridge({ platform: 'darwin', openErrCode: 'EAGAIN', mode: 0o100644 }).isFileUnlockedAsync('/a.mov'), false);
+  assert.equal(await makeUnlockBridge({ platform: 'darwin', openErrCode: 'ENOENT', mode: 0o100644 }).isFileUnlockedAsync('/a.mov'), false);
+
+  // Audit #8: ensureHostScriptsLoaded clears cached rejection so retry succeeds
+  let readCalls = 0;
+  let hostReady = false;
+  const retryCep = {
+    getHostEnvironment: () => JSON.stringify({ appName: 'PPRO', appVersion: '25.0' }),
+    getSystemPath: () => '/ext',
+    evalScript(script, cb) {
+      if (script.includes("? 'READY' : 'MISSING'")) return cb(hostReady ? 'READY' : 'MISSING');
+      if (script.includes('ccGetHostContext()')) return cb(JSON.stringify({ ok: true, data: { host: 'PPRO', hasProject: false, items: [] } }));
+      hostReady = true;
+      cb('undefined');
+    },
+  };
+  const retryBridge = loadBridge((mod) => {
+    if (mod === 'path') return path.posix;
+    if (mod === 'fs') {
+      return {
+        existsSync: () => true,
+        readFileSync() {
+          readCalls++;
+          if (readCalls === 1) throw new Error('transient read error');
+          return '/* ok */';
+        },
+      };
+    }
+    throw new Error('unexpected ' + mod);
+  }, retryCep);
+  await assert.rejects(() => retryBridge.getHostContext(), /transient read error/);
+  const secondCtx = await retryBridge.getHostContext();
+  assert.equal(secondCtx.host, 'PPRO');
+  assert.equal(hostReady, true);
+
+  // Audit #12: uploadFileStream times out cleanly and destroys stream + request
+  let streamDestroyed = false;
+  let reqDestroyed = false;
+  let timeoutHandler = null;
+  const uploadBridge = loadBridge((mod) => {
+    if (mod === 'fs') {
+      return {
+        createReadStream() {
+          const s = new EventEmitter();
+          s.pipe = () => s;
+          s.destroy = () => { streamDestroyed = true; };
+          return s;
+        },
+      };
+    }
+    if (mod === 'https') {
+      return {
+        request() {
+          const req = new EventEmitter();
+          req.setTimeout = (ms, cb) => {
+            if (ms > 0 && typeof cb === 'function') timeoutHandler = cb;
+          };
+          req.destroy = () => { reqDestroyed = true; };
+          return req;
+        },
+      };
+    }
+    throw new Error('unexpected ' + mod);
+  });
+  const upPromise = uploadBridge.uploadFileStream({
+    url: 'https://upload.example/file',
+    filePath: '/tmp/project.prproj',
+    sizeBytes: 100,
+    timeoutMs: 25,
+  });
+  assert.equal(typeof timeoutHandler, 'function');
+  timeoutHandler();
+  await assert.rejects(upPromise, (err) => err && err.code === 'ETIMEDOUT' && /timed out/i.test(err.message));
+  assert.equal(streamDestroyed, true);
+  assert.equal(reqDestroyed, true);
+  await assert.rejects(
+    () => uploadBridge.uploadFileStream({ url: 'file:///etc/passwd', filePath: '/tmp/a', sizeBytes: 1 }),
+    /protocol/i
+  );
+});
+
+test('Audit #1: handleUnlink resets workspace state and empty renderCutSelector hides btnLoadMoreCuts', async () => {
+  const h = createAppHarness({
+    hook: `
+      root.__test = {
+        seed: function () {
+          recentVideos = [{ id: 'v1', title: 'Cut 1', duration_s: 10 }];
+          hasMoreVideos = true;
+          nextVideosOffset = 50;
+          foldersList = [{ id: 'f1', name: 'Client' }];
+          selectedCutId = 'v1';
+          currentComments = [{ id: 'c1', text: 'Note', timecodeSeconds: 2 }];
+          encodingProgressMap = { v1: 40 };
+          lastUploadResult = { videoId: 'v1', reviewUrl: 'https://app.crewcut.in/review/tok' };
+          syncedCommentIds.add('c1');
+          renderCutSelector(recentVideos);
+        },
+        renderEmpty: function () {
+          hasMoreVideos = false;
+          renderCutSelector([]);
+        },
+        snapshot: function () {
+          return {
+            recentLen: recentVideos.length,
+            hasMoreVideos: hasMoreVideos,
+            nextVideosOffset: nextVideosOffset,
+            foldersLen: foldersList.length,
+            selectedCutId: selectedCutId,
+            commentsLen: currentComments.length,
+            progressKeys: Object.keys(encodingProgressMap).length,
+            lastUploadResult: lastUploadResult,
+            syncedSize: syncedCommentIds.size,
+          };
+        },
+      };
+    `,
+  });
+
+  h.ctx.__test.seed();
+  h.el('upload-result-card').hidden = false;
+  h.el('btn-load-more-cuts').hidden = false;
+  h.el('feedback-delete-confirm').hidden = false;
+
+  await h.el('btn-unlink').trigger('click');
+  assert.deepEqual({ ...h.ctx.__test.snapshot() }, {
+    recentLen: 0,
+    hasMoreVideos: false,
+    nextVideosOffset: null,
+    foldersLen: 0,
+    selectedCutId: '',
+    commentsLen: 0,
+    progressKeys: 0,
+    lastUploadResult: null,
+    syncedSize: 0,
+  });
+  assert.equal(h.el('upload-result-card').hidden, true);
+  assert.equal(h.el('btn-load-more-cuts').hidden, true);
+  assert.equal(h.el('feedback-delete-confirm').hidden, true);
+
+  // Also ensure empty renderCutSelector directly hides btnLoadMoreCuts
+  h.el('btn-load-more-cuts').hidden = false;
+  h.ctx.__test.renderEmpty();
+  assert.equal(h.el('btn-load-more-cuts').hidden, true);
+});
+
+test('Audit #2: stale comment and project-file responses do not overwrite newer selections', async () => {
+  const commentResolvers = {};
+  const fileResolvers = {};
+  const h = createAppHarness({
+    apiClient: {
+      getComments: ({ videoId }) => new Promise((r) => { commentResolvers[videoId] = r; }),
+      listFiles: ({ projectId }) => new Promise((r) => { fileResolvers[projectId] = r; }),
+    },
+    hook: `
+      root.__test = {
+        selectCut: function (id) {
+          recentVideos = [{ id: 'v1', title: 'Cut 1' }, { id: 'v2', title: 'Cut 2' }];
+          selectedCutId = id;
+          return loadCommentsForSelectedCut();
+        },
+        selectFolder: function (id) {
+          foldersList = [{ id: 'p1', name: 'Proj 1' }, { id: 'p2', name: 'Proj 2' }];
+          el.uploadFolderSelect.value = id;
+          return loadProjectFilesForSelectedFolder();
+        },
+        commentIds: function () { return currentComments.map(function (c) { return c.id; }); },
+      };
+    `,
+  });
+
+  const c1 = h.ctx.__test.selectCut('v1');
+  const c2 = h.ctx.__test.selectCut('v2');
+  commentResolvers.v2({ comments: [{ id: 'new-c2', text: 'Fresh', timecodeSeconds: 3 }] });
+  await c2;
+  assert.deepEqual(h.ctx.__test.commentIds(), ['new-c2']);
+  commentResolvers.v1({ comments: [{ id: 'stale-c1', text: 'Stale', timecodeSeconds: 1 }] });
+  await c1;
+  assert.deepEqual(h.ctx.__test.commentIds(), ['new-c2']);
+
+  const f1 = h.ctx.__test.selectFolder('p1');
+  const f2 = h.ctx.__test.selectFolder('p2');
+  fileResolvers.p2({ files: [{ id: 'file-2', name: 'proj2.prproj', size_bytes: 512 }] });
+  await f2;
+  const renderedNames = () => h.el('project-files-list').children.map((row) => row.children[0].children[0].textContent);
+  assert.deepEqual(renderedNames(), ['proj2.prproj']);
+  fileResolvers.p1({ files: [{ id: 'file-1', name: 'stale1.prproj', size_bytes: 256 }] });
+  await f1;
+  assert.deepEqual(renderedNames(), ['proj2.prproj']);
+});
+
+test('Audit #3 (app): btnSyncMarkers marks only host syncedIds and guards legacy fallback', async () => {
+  let hostResp = { ok: true, data: { added: 1, skipped: 0, skippedGeneral: 2, syncedIds: ['c1'] } };
+  const h = createAppHarness({
+    cep: {
+      syncMarkers: async () => hostResp,
+    },
+    hook: `
+      root.__test = {
+        seed: function () {
+          recentVideos = [{ id: 'v1', title: 'Cut 1' }];
+          selectedCutId = 'v1';
+          currentComments = [
+            { id: 'c1', text: 'Good', timecodeSeconds: 2 },
+            { id: 'c2', text: 'Failed setValueAtTime', timecodeSeconds: 4 },
+            { id: 'c3', text: 'Empty tc', timecodeSeconds: '' },
+          ];
+          syncedCommentIds.clear();
+        },
+        synced: function () { return Array.from(syncedCommentIds); },
+      };
+    `,
+  });
+
+  h.ctx.__test.seed();
+  await h.el('btn-sync-markers').trigger('click');
+  assert.deepEqual(h.ctx.__test.synced(), ['c1']);
+
+  // Legacy host response without syncedIds and with added=0, skipped=0 marks nothing
+  h.ctx.__test.seed();
+  hostResp = { ok: true, data: { added: 0, skipped: 0, skippedGeneral: 1 } };
+  await h.el('btn-sync-markers').trigger('click');
+  assert.deepEqual(h.ctx.__test.synced(), []);
+  assert.match(h.el('sync-status-line').textContent, /no markers were synced/i);
+});
+
+test('Audit #4 (app): Premiere cancel warns about AME and skips deleting locked temp file', async () => {
+  const deleted = [];
+  let unlocked = false;
+  const h = createAppHarness({
+    cep: {
+      cancelHostRender: async () => ({
+        ok: true,
+        data: { status: 'cancelled', ameStopSupported: false, message: 'Cancel manually in Adobe Media Encoder.' },
+      }),
+      isFileUnlockedAsync: async () => unlocked,
+      statFileAsync: async () => ({ exists: true, sizeBytes: 1024 }),
+      deleteFileSafe: (p) => { deleted.push(p); return true; },
+    },
+    hook: `
+      root.__test = {
+        arm: function () {
+          currentHost = { inCep: true, hasProject: true, host: 'PPRO' };
+          activeTransfer = { renderJobId: 'job-1', renderMode: '', tempPath: '/tmp/ppro.mp4', cancelled: false, tusHandle: null };
+        },
+      };
+    `,
+  });
+
+  h.ctx.__test.arm();
+  await h.el('btn-upload-cancel').trigger('click');
+  assert.deepEqual(deleted, []);
+  assert.equal(h.el('upload-error').hidden, false);
+  assert.match(h.el('upload-error').textContent, /Media Encoder/i);
+  assert.match(h.el('upload-error').textContent, /not deleted/i);
+
+  unlocked = true;
+  h.ctx.__test.arm();
+  await h.el('btn-upload-cancel').trigger('click');
+  assert.deepEqual(deleted, ['/tmp/ppro.mp4']);
+});
+
+test('Audit #5 & #11 (app): AE mode=ame stops on missing/stalled output and preserves real .avi path', async () => {
+  let fakeNow = 0;
+  const origDateNow = Date.now;
+  const makeDate = function (...args) { return new origDateNow(...args); };
+  const makeAeHarness = ({ startOutputPath = '/tmp/ae.avi', statImpl }) => {
+    fakeNow = 0;
+    const h = createAppHarness({
+      setTimeoutImpl: (fn) => { fakeNow += 1000; fn(); return 0; },
+      cep: {
+        getTempRenderPath: () => '/tmp/ae.mp4',
+        startHostRender: async () => ({ ok: true, data: { jobId: 'ae-ame-1', status: 'rendering', mode: 'ame', outputPath: startOutputPath } }),
+        statFileAsync: statImpl,
+        isFileUnlockedAsync: async () => false,
+      },
+      hook: `
+        currentHost = { inCep: true, hasProject: true, host: 'AEFT' };
+        root.__test = { render: renderFromHost };
+      `,
+    });
+    h.ctx.Date = Object.assign(makeDate, { now: () => fakeNow });
+    return h;
+  };
+
+  // Missing file times out with actionable AME error
+  const hMissing = makeAeHarness({ statImpl: async () => ({ exists: false, sizeBytes: 0 }) });
+  await assert.rejects(
+    () => hMissing.ctx.__test.render('AE Cut', false, 'comp-1', 'Comp 1'),
+    /Media Encoder|missing|output/i
+  );
+
+  // Stalled growing file times out instead of hanging forever
+  const hStalled = makeAeHarness({ statImpl: async () => ({ exists: true, sizeBytes: 2048 }) });
+  await assert.rejects(
+    () => hStalled.ctx.__test.render('AE Cut', false, 'comp-1', 'Comp 1'),
+    /Media Encoder|locked|read-only|stalled/i
+  );
+
+  // Immediate complete AE Lossless render preserves .avi outputPath
+  const hAvi = createAppHarness({
+    cep: {
+      getTempRenderPath: () => '/tmp/ae.mp4',
+      startHostRender: async () => ({ ok: true, data: { jobId: 'ae-1', status: 'complete', outputPath: '/tmp/ae.avi' } }),
+    },
+    hook: `
+      currentHost = { inCep: true, hasProject: true, host: 'AEFT' };
+      root.__test = { render: renderFromHost };
+    `,
+  });
+  assert.equal(await hAvi.ctx.__test.render('AE Cut', false, 'comp-1', 'Comp 1'), '/tmp/ae.avi');
+});
+
+test('Audit #12 (app): btnUploadProjectFile recomputes disabled state in finally and surfaces timeout error', async () => {
+  let uploadBehavior = async () => {
+    throw Object.assign(new Error('File upload timed out after 500 ms.'), { code: 'ETIMEDOUT' });
+  };
+  const h = createAppHarness({
+    apiClient: {
+      signProjectFileUpload: async () => ({ mode: 'direct', uploadUrl: 'https://upload.example/p', method: 'PUT' }),
+      completeProjectFileUpload: async () => ({ success: true }),
+      listFiles: async () => ({ files: [] }),
+      getContext: async () => ({ user: { email: 'ed@crewcut.in', plan: 'plus', storageUsedBytes: 0, storageLimitBytes: 10000 } }),
+    },
+    cep: {
+      pickFileDialog: () => ({ path: '/tmp/proj.prproj', name: 'proj.prproj', sizeBytes: 100 }),
+      uploadFileStream: (...args) => uploadBehavior(...args),
+    },
+    hook: `
+      root.__test = {
+        setFolders: function (list, selected) {
+          foldersList = list.slice();
+          el.uploadFolderSelect.value = selected;
+        },
+        clearFolder: function () { el.uploadFolderSelect.value = ''; },
+      };
+    `,
+  });
+
+  h.ctx.__test.setFolders([{ id: 'p1', name: 'Client' }], 'p1');
+  await h.el('btn-upload-project-file').trigger('click');
+  assert.equal(h.el('btn-upload-project-file').disabled, false);
+  assert.equal(h.el('project-files-error').hidden, false);
+  assert.match(h.el('project-files-error').textContent, /timed out/i);
+
+  // If folder was cleared before upload finished, finally must keep button disabled
+  uploadBehavior = async () => {
+    h.ctx.__test.clearFolder();
+    return { success: true };
+  };
+  await h.el('btn-upload-project-file').trigger('click');
+  assert.equal(h.el('btn-upload-project-file').disabled, true);
+});
+
+test('Audit #17: deleting a cut decrements nextVideosOffset without going negative', async () => {
+  const h = createAppHarness({
+    apiClient: {
+      deleteVideo: async () => ({ success: true }),
+      getComments: async () => ({ comments: [] }),
+      getContext: async () => ({ user: { email: 'ed@crewcut.in', plan: 'plus', storageUsedBytes: 0, storageLimitBytes: 1000 } }),
+    },
+    hook: `
+      root.__test = {
+        setState: function (videos, offset) {
+          recentVideos = videos.slice();
+          selectedCutId = videos[0] ? videos[0].id : '';
+          nextVideosOffset = offset;
+          renderCutSelector(recentVideos);
+        },
+        getOffset: function () { return nextVideosOffset; },
+        getVideoIds: function () { return recentVideos.map(function (v) { return v.id; }); },
+      };
+    `,
+  });
+
+  h.ctx.__test.setState([{ id: 'v1', title: 'Cut 1' }, { id: 'v2', title: 'Cut 2' }], 50);
+  await h.el('btn-feedback-delete-confirm').trigger('click');
+  assert.deepEqual(h.ctx.__test.getVideoIds(), ['v2']);
+  assert.equal(h.ctx.__test.getOffset(), 49);
+
+  // Never goes below 0
+  h.ctx.__test.setState([{ id: 'v3', title: 'Cut 3' }], 0);
+  await h.el('btn-feedback-delete-confirm').trigger('click');
+  assert.equal(h.ctx.__test.getOffset(), 0);
+
+  // Remains null when pagination offset is null
+  h.ctx.__test.setState([{ id: 'v4', title: 'Cut 4' }], null);
+  await h.el('btn-feedback-delete-confirm').trigger('click');
+  assert.equal(h.ctx.__test.getOffset(), null);
+});
+
+test('Follow-up hardening: normalizeBaseUrl, computeQuotaStats, migrateAppUrl, and loader rollback/toast', async () => {
+  const Format = require('../client/lib/format.js');
+  const Api = require('../client/lib/api.js');
+
+  assert.equal(Format.computeQuotaStats(100, 0).remainingBytes, null);
+  assert.equal(Format.normalizeBaseUrl('https://app.crewcut.in/', ''), 'https://app.crewcut.in');
+  assert.equal(Format.normalizeBaseUrl('http://localhost:5173/', ''), 'http://localhost:5173');
+  assert.throws(() => Format.normalizeBaseUrl('http://evil.example/api', ''), /https/i);
+  assert.throws(() => Format.normalizeBaseUrl('javascript:alert(1)', ''), /url|http/i);
+
+  assert.equal(Api.migrateAppUrl('javascript:alert(1)'), '');
+  assert.equal(Api.migrateAppUrl('file:///etc/passwd'), '');
+  assert.equal(Api.migrateAppUrl('https://beta.crewcut.in/review/tok'), 'https://app.crewcut.in/review/tok');
+
+  // loader.js: mid-loop rename failure rolls back already-renamed files and toast action is a <button type="button">
+  const loaderSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'loader.js'), 'utf8');
+  const appBody = 'a'.repeat(600);
+  const cssBody = 'b'.repeat(600);
+  const files = new Map([
+    ['/ext/client/version.json', JSON.stringify({ version: '1.0.8' })],
+    ['/ext/client/app.js', 'OLD_APP'],
+    ['/ext/client/styles.css', 'OLD_CSS'],
+  ]);
+  const toasts = [];
+  let renameCount = 0;
+  const makeNode = (tag) => {
+    const attrs = {};
+    return {
+      tag, attrs, type: '', style: {}, textContent: '', children: [],
+      setAttribute(k, v) { attrs[k] = v; },
+      appendChild(c) { this.children.push(c); return c; },
+      addEventListener() {},
+    };
+  };
+  const makeCtx = (failOnRename) => {
+    const ctx = {
+      setTimeout: () => 0,
+      clearTimeout() {},
+      fetch: async (url) => ({
+        ok: true,
+        json: async () => ({
+          version: '1.0.9',
+          sha256: { 'app.js': sha256(appBody), 'styles.css': sha256(cssBody) },
+        }),
+        text: async () => (url.includes('/app.js') ? appBody : cssBody),
+      }),
+      document: {
+        createElement: makeNode,
+        createTextNode: (t) => ({ textContent: t }),
+        body: { appendChild: (n) => toasts.push(n) },
+      },
+      window: { addEventListener() {}, location: { reload() {} } },
+      CrewCutCep: {
+        getCepRuntime: () => ({ getSystemPath: () => '/ext' }),
+        getNodeRequire: () => (mod) => {
+          if (mod === 'crypto') return crypto;
+          if (mod === 'path') return path.posix;
+          if (mod === 'fs') {
+            return {
+              readFileSync: (p) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p); },
+              writeFileSync: (p, v) => files.set(p, v),
+              renameSync(from, to) {
+                renameCount++;
+                if (failOnRename && renameCount === 2) throw Object.assign(new Error('EROFS'), { code: 'EROFS' });
+                files.set(to, files.get(from));
+                files.delete(from);
+              },
+              unlinkSync: (p) => files.delete(p),
+            };
+          }
+          throw new Error('unexpected ' + mod);
+        },
+        toFsPath: (p) => p,
+      },
+    };
+    vm.runInNewContext(loaderSrc, ctx);
+    return ctx.CrewCutUpdater;
+  };
+
+  const uRollback = makeCtx(true);
+  await uRollback.checkAndApplyUpdates();
+  assert.equal(uRollback.getStatus().state, 'error');
+  assert.equal(files.get('/ext/client/app.js'), 'OLD_APP');
+  assert.equal(files.get('/ext/client/styles.css'), 'OLD_CSS');
+  assert.equal(JSON.parse(files.get('/ext/client/version.json')).version, '1.0.8');
+
+  renameCount = 0;
+  const uOk = makeCtx(false);
+  const p1 = uOk.checkAndApplyUpdates();
+  const p2 = uOk.checkAndApplyUpdates();
+  assert.equal(p1, p2);
+  await p1;
+  assert.equal(uOk.getStatus().state, 'updated');
+  const reloadBtn = toasts[0].children.find((c) => c.tag === 'button');
+  assert.ok(reloadBtn);
+  assert.equal(reloadBtn.type, 'button');
 });

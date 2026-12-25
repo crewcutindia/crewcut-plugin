@@ -153,6 +153,19 @@ function __ccAeftRequireActiveComp(targetId) {
   return comp;
 }
 
+function __ccAeftDefaultLosslessExt() {
+  var osStr = "";
+  try {
+    if (typeof $ !== "undefined" && $.os) {
+      osStr = String($.os).toLowerCase();
+    }
+  } catch (eOs) {}
+  if (osStr.indexOf("mac") !== -1 || osStr.indexOf("darwin") !== -1) {
+    return ".mov";
+  }
+  return ".avi";
+}
+
 function __ccAeftPickOutputTemplate(templates) {
   var list = templates || [];
   var i;
@@ -211,9 +224,9 @@ function __ccAeftPickOutputTemplate(templates) {
     return { template: proresCandidate, ext: ".mov", codec: "prores", isCustom: false };
   }
   if (losslessCandidate) {
-    return { template: losslessCandidate, ext: "", codec: "lossless", isCustom: false };
+    return { template: losslessCandidate, ext: __ccAeftDefaultLosslessExt(), codec: "lossless", isCustom: false };
   }
-  return { template: "", ext: "", codec: "default", isCustom: false };
+  return { template: "", ext: __ccAeftDefaultLosslessExt(), codec: "default", isCustom: false };
 }
 
 function __ccAeftSwapExt(filePath, newExt) {
@@ -286,7 +299,7 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
       omTemplateList = om.templates;
     } catch (eOmT) {}
     picked = __ccAeftPickOutputTemplate(omTemplateList || []);
-    targetPath = __ccAeftSwapExt(outputPath, picked.ext);
+    targetPath = __ccAeftSwapExt(outputPath, picked.ext || __ccAeftDefaultLosslessExt());
     outFile = new File(targetPath);
     if (outFile.parent && !outFile.parent.exists) {
       outFile.parent.create();
@@ -429,6 +442,8 @@ function __ccAeftSyncMarkers(comments, targetId) {
   var added = 0;
   var skipped = 0;
   var skippedGeneral = 0;
+  var syncedIds = [];
+  var syncedMap = {};
   var useCompMarkers = __ccAeftHasCompMarkerProperty(comp);
   var mp; /* Property object – comp.markerProperty or layer marker prop */
   var markerLayer;
@@ -478,18 +493,17 @@ function __ccAeftSyncMarkers(comments, targetId) {
       if (!id) {
         continue;
       }
-      if (existing[id]) {
+      if (existing[id] === true) {
         skipped++;
+        if (syncedMap[id] !== true) {
+          syncedMap[id] = true;
+          syncedIds.push(id);
+        }
         continue;
       }
 
-      if (item.timecodeSeconds === null || typeof item.timecodeSeconds === "undefined" || item.timecodeSeconds === "") {
-        skippedGeneral++;
-        continue;
-      }
-
-      t = Number(item.timecodeSeconds);
-      if (isNaN(t) || t < 0) {
+      t = __ccParseTimecodeSeconds(item.timecodeSeconds);
+      if (t === null) {
         skippedGeneral++;
         continue;
       }
@@ -527,6 +541,10 @@ function __ccAeftSyncMarkers(comments, targetId) {
       }
       if (placed) {
         existing[id] = true;
+        if (syncedMap[id] !== true) {
+          syncedMap[id] = true;
+          syncedIds.push(id);
+        }
         added++;
       }
     }
@@ -534,5 +552,5 @@ function __ccAeftSyncMarkers(comments, targetId) {
     app.endUndoGroup();
   }
 
-  return { added: added, skipped: skipped, skippedGeneral: skippedGeneral };
+  return { added: added, skipped: skipped, skippedGeneral: skippedGeneral, syncedIds: syncedIds };
 }
