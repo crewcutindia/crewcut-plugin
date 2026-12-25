@@ -1,11 +1,11 @@
 {
-  "version": "1.0.11",
+  "version": "1.0.12",
   "minLoaderVersion": "1.0.8",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-25T10:24:36Z",
-  "changelog": "Fixes unlink/stale selection state, marker sync accuracy, AME cancel/timeout handling, workspace zero-limit quota fallback, upload timeouts, CSXS/a11y/narrow-panel polish, and updates beta notice copy. (New full package also includes host, bridge, API, and loader hardening.)",
+  "publishedAt": "2026-12-25T10:34:29Z",
+  "changelog": "Hides internal Connection endpoints (Edge Functions URL / Web App Origin) from the link screen while keeping config.json overrides available internally.",
   "sha256": {
-    "app.js": "3d4e6bece29f16e7141b6deb8aa41c70e73590736410ad8142c416ba4e1fc3ce",
-    "styles.css": "c3092dd410f62faaab2ec2041b65ec3e25af2fbe3fd117815f278f759da0fb28"
+    "app.js": "50f248c84a569b0301c2338a9caa5091e058b78e5a857be07556fc3422f95340",
+    "styles.css": "bf3e1e83bd184f9d9b27fa7e34c7388f85d5347b1d59abbb503126cdd09f4c3c"
   }
 }

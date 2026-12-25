@@ -603,30 +603,6 @@ select {
   color: var(--text-primary);
 }
 
-.advanced-settings {
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
-}
-
-.advanced-summary {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  cursor: pointer;
-  user-select: none;
-}
-
-.advanced-summary:hover {
-  color: var(--text-secondary);
-}
-
-.advanced-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 10px;
-}
-
 .plain-list {
   margin: 0;
   padding-left: 16px;

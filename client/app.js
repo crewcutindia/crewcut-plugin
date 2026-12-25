@@ -4,7 +4,7 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.11';
+  var APP_VERSION = '1.0.12';
   var REINSTALL_MSG = 'Older plugin libraries detected. Reinstall the latest CrewCut package from crewcut.in/downloads.';
   var REQUIRED_API_METHODS = [
     'replyComment',
@@ -53,8 +53,6 @@
     authServerError: document.getElementById('auth-server-error'),
     btnLinkAccount: document.getElementById('btn-link-account'),
     btnOpenKeysPage: document.getElementById('btn-open-keys-page'),
-    apiBaseInput: document.getElementById('api-base-input'),
-    appOriginInput: document.getElementById('app-origin-input'),
 
     restrictedPlanBadge: document.getElementById('restricted-plan-badge'),
     btnComparePlans: document.getElementById('btn-compare-plans'),
@@ -1654,8 +1652,8 @@
       try {
         nextConfig = {
           apiKey: el.apiKeyInput.value.trim(),
-          apiBaseUrl: Format.normalizeBaseUrl(el.apiBaseInput.value, config.apiBaseUrl),
-          appOrigin: appOrigin(el.appOriginInput.value || config.appOrigin),
+          apiBaseUrl: Format.normalizeBaseUrl(config.apiBaseUrl, Api.DEFAULT_API_BASE_URL),
+          appOrigin: appOrigin(config.appOrigin),
           betaNoticeSeen: config.betaNoticeSeen,
         };
         await connectAndLoadContext(nextConfig);
@@ -1677,10 +1675,10 @@
     el.btnOpenKeysPage.addEventListener('click', function () {
       setAuthServerError('');
       try {
-        var origin = appOrigin(el.appOriginInput.value || config.appOrigin);
+        var origin = appOrigin(config.appOrigin);
         Cep.openExternalUrl(origin + '/workspace#integrations');
       } catch (err) {
-        setAuthServerError((err && err.message) || 'Enter a valid HTTPS Web App Origin.');
+        setAuthServerError((err && err.message) || 'Could not open Workspace Settings.');
       }
     });
 
@@ -2396,14 +2394,23 @@
         el.runtimeStatus = statusSpan;
       }
     }
+
+    var legacyAdvanced = document.querySelector && document.querySelector('.advanced-settings');
+    if (legacyAdvanced) {
+      legacyAdvanced.hidden = true;
+      if (typeof legacyAdvanced.removeAttribute === 'function') {
+        legacyAdvanced.removeAttribute('open');
+      }
+      if (legacyAdvanced.style) {
+        legacyAdvanced.style.display = 'none';
+      }
+    }
   }
 
   async function init() {
     applyOtaUiPatches();
     var env = Cep.getHostEnvironment();
     el.hostBadge.textContent = env.hostLabel;
-    el.apiBaseInput.value = config.apiBaseUrl;
-    el.appOriginInput.value = config.appOrigin;
 
     bindTabs();
     bindEvents();

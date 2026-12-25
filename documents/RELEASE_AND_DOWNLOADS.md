@@ -16,7 +16,7 @@ The website should only show a download button after a real installer has been p
 
 | Editor | Package we need to publish | Availability |
 | --- | --- | --- |
-| Premiere Pro and After Effects | Adobe `.zxp` | Beta (`v1.0.11`). You may run into bugs or rough edges while we improve it. |
+| Premiere Pro and After Effects | Adobe `.zxp` | Beta (`v1.0.12`). You may run into bugs or rough edges while we improve it. |
 | DaVinci Resolve | Resolve Workflow Integration script package | Beta (`v0.2.2`). You may run into bugs or rough edges while we improve it. |
 | Final Cut Pro | Signed and notarized macOS container app, distributed in a `.dmg` or installer | Not implemented. It needs an Apple Workflow Extension built and tested on macOS. |
 
