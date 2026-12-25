@@ -52,7 +52,7 @@ if (Test-Path $TargetPath) {
 # 4. Junction (live editing) or standalone copy (for packaging/export)
 if ($Copy) {
   New-Item -ItemType Directory -Path $TargetPath -Force | Out-Null
-  foreach ($rel in @('CSXS', 'client', 'host', '.debug', 'node_modules', 'package.json')) {
+  foreach ($rel in @('CSXS', 'client', 'host', 'node_modules', 'package.json')) {
     $src = Join-Path $RepoRoot $rel
     if (Test-Path $src) {
       Copy-Item $src (Join-Path $TargetPath $rel) -Recurse -Force

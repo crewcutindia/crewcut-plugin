@@ -380,51 +380,51 @@ function __ccAeftSeek(seconds, targetId) {
   return { seekSeconds: Math.round(clampedS * 1000) / 1000 };
 }
 
-function __ccAeftHasCompMarkerProperty(comp) {
-  /* comp.markerProperty exists since AE CC 2017 (v14.0).
-     Older versions (CS6–CC2015.3) have no composition-level markerProperty. */
-  try {
-    return comp && typeof comp.markerProperty !== "undefined" && comp.markerProperty !== null;
-  } catch (e) {
-    return false;
-  }
-}
+function __ccAeftWriteMarker(mp, targetTime, entryText, chapter, id) {
+  var existingIdx;
+  var existingKeyTime;
+  var existingVal;
+  var existingComment = "";
+  var existingChapter = "";
+  var tag = "[cc:" + id + "]";
+  var writeTime = targetTime;
+  var mv;
 
-/* Fallback for AE versions that lack comp.markerProperty: attach markers to
-   a null layer named "_CC_Markers". This keeps existing markers intact across
-   re-syncs and is fully ES3-safe. */
-function __ccAeftGetOrCreateMarkerLayer(comp) {
-  var i;
-  var layer;
-  for (i = 1; i <= comp.numLayers; i++) {
-    layer = comp.layer(i);
-    if (layer && layer.name === "_CC_Markers") {
-      return layer;
-    }
-  }
-  /* Add a null object layer that spans the whole comp */
-  layer = comp.layers.addNull(comp.duration || 1);
-  layer.name = "_CC_Markers";
-  layer.enabled = false;
-  return layer;
-}
-
-function __ccAeftExtractIdsFromLayer(layer, map) {
-  var mp;
-  var k;
-  var keyVal;
-  try {
-    mp = layer.property("ADBE Marker");
-    if (!mp) { return; }
-    for (k = 1; k <= mp.numKeys; k++) {
-      try {
-        keyVal = mp.keyValue(k);
-        if (keyVal && keyVal.comment) {
-          __ccExtractCommentIds(keyVal.comment, map);
+  if (
+    typeof mp.nearestKeyIndex === "function" &&
+    typeof mp.keyTime === "function" &&
+    typeof mp.keyValue === "function" &&
+    mp.numKeys > 0
+  ) {
+    existingIdx = mp.nearestKeyIndex(targetTime);
+    if (existingIdx >= 1 && existingIdx <= mp.numKeys) {
+      existingKeyTime = mp.keyTime(existingIdx);
+      if (Math.abs(existingKeyTime - targetTime) < 0.001) {
+        writeTime = existingKeyTime;
+        existingVal = mp.keyValue(existingIdx);
+        if (existingVal) {
+          existingComment = existingVal.comment ? String(existingVal.comment) : "";
+          existingChapter = existingVal.chapter ? String(existingVal.chapter) : "";
         }
-      } catch (eK) {}
+        if (existingComment.indexOf(tag) !== -1) {
+          return false;
+        }
+        mv = new MarkerValue(existingComment ? (existingComment + "\n\n" + entryText) : entryText);
+        try {
+          mv.chapter = existingChapter || chapter;
+        } catch (eMergeChap) {}
+        mp.setValueAtTime(writeTime, mv);
+        return true;
+      }
     }
-  } catch (eMp) {}
+  }
+
+  mv = new MarkerValue(entryText);
+  try {
+    mv.chapter = chapter;
+  } catch (eChap) {}
+  mp.setValueAtTime(writeTime, mv);
+  return true;
 }
 
 function __ccAeftSyncMarkers(comments, targetId) {
@@ -438,52 +438,27 @@ function __ccAeftSyncMarkers(comments, targetId) {
   var item;
   var id;
   var t;
-  var mv;
   var added = 0;
   var skipped = 0;
   var skippedGeneral = 0;
   var syncedIds = [];
   var syncedMap = {};
-  var useCompMarkers = __ccAeftHasCompMarkerProperty(comp);
-  var mp; /* Property object – comp.markerProperty or layer marker prop */
-  var markerLayer;
+  var mp = comp.markerProperty;
 
-  if (useCompMarkers) {
-    mp = comp.markerProperty;
-    /* Should not happen, but guard anyway */
-    if (!mp) {
-      throw new Error("Composition marker property is unavailable.");
-    }
-    for (k = 1; k <= mp.numKeys; k++) {
-      try {
-        keyVal = mp.keyValue(k);
-        if (keyVal && keyVal.comment) {
-          __ccExtractCommentIds(keyVal.comment, existing);
-        }
-      } catch (eK) {}
-    }
-  } else {
-    /* Older AE: scan the helper null layer for existing cc: tags */
-    var existingLayer;
-    for (var li = 1; li <= comp.numLayers; li++) {
-      var candidate = comp.layer(li);
-      if (candidate && candidate.name === "_CC_Markers") {
-        existingLayer = candidate;
-        break;
+  if (!mp) {
+    throw new Error("Composition marker property is unavailable.");
+  }
+  for (k = 1; k <= mp.numKeys; k++) {
+    try {
+      keyVal = mp.keyValue(k);
+      if (keyVal && keyVal.comment) {
+        __ccExtractCommentIds(keyVal.comment, existing);
       }
-    }
-    if (existingLayer) {
-      __ccAeftExtractIdsFromLayer(existingLayer, existing);
-    }
+    } catch (eK) {}
   }
 
   app.beginUndoGroup("CrewCut Sync Markers");
   try {
-    if (!useCompMarkers) {
-      markerLayer = __ccAeftGetOrCreateMarkerLayer(comp);
-      mp = markerLayer.property("ADBE Marker");
-    }
-
     for (i = 0; i < list.length; i++) {
       item = list[i];
       if (!item) {
@@ -520,23 +495,19 @@ function __ccAeftSyncMarkers(comments, targetId) {
         bodyText = (bodyText ? bodyText + "\n" : "") + "[" + item.imageUrls.length + (item.imageUrls.length === 1 ? " image" : " images") + " attached in Review]";
       }
 
-      mv = new MarkerValue(bodyText + "\n[cc:" + id + "]");
-      try {
-        mv.chapter = String(item.author || item.authorName || "Client") + (hasVoice ? " [Voice]" : "");
-      } catch (eChap) {}
+      var entryText = bodyText + "\n[cc:" + id + "]";
+      var chapter = String(item.author || item.authorName || "Client") + (hasVoice ? " [Voice]" : "");
 
       var placed = false;
       try {
-        mp.setValueAtTime(t, mv);
-        placed = true;
+        placed = __ccAeftWriteMarker(mp, t, entryText, chapter, id);
       } catch (eSet) {
         /* Some older AE builds throw if the time is exactly comp.duration;
            clamp to one frame before the end and retry. */
         try {
           var fps = Number(comp.frameRate || 24);
           var safet = Math.max(0, t - (1 / fps));
-          mp.setValueAtTime(safet, mv);
-          placed = true;
+          placed = __ccAeftWriteMarker(mp, safet, entryText, chapter, id);
         } catch (eRetry) {}
       }
       if (placed) {

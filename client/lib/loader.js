@@ -1,12 +1,14 @@
 /**
- * CrewCut Cloud Auto-Updater (OTA)
- * Checks GitHub Pages for a newer app.js / styles.css / version.json.
- * Uses local version.json as source of truth, semver comparison, atomic writes,
- * optional SHA-256 verification, and safe DOM text updates (no innerHTML).
+ * CrewCut Cloud Update Checker (OTA)
+ * Checks GitHub Pages for a newer version.json.
+ * Silent self-rewrite is disabled unless a pinned Ed25519 public key is
+ * configured in OTA_PUBLIC_KEY_PEM; otherwise users are prompted to download
+ * the signed installer.
  */
 (function (root) {
   var LOCAL_VERSION = '1.0.8';
   var REMOTE_BASE = 'https://crewcutindia.github.io/crewcut-plugin/client';
+  var OTA_PUBLIC_KEY_PEM = '';
   var CHECK_TIMEOUT_MS = 2500;
   var SEMVER_RE = /^\d+\.\d+\.\d+$/;
   var statusListeners = [];
@@ -92,6 +94,7 @@
     var timer = null;
     var options = {
       cache: 'no-store',
+      redirect: 'error',
       headers: { Accept: '*/*' },
     };
     var reqPromise = (async function () {
@@ -138,6 +141,31 @@
       var crypto = nodeReq('crypto');
       var actual = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
       return actual.toLowerCase() === String(expectedHex).trim().toLowerCase();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function buildSignedPayload(remoteMeta) {
+    var hashes = remoteMeta && remoteMeta.sha256 && typeof remoteMeta.sha256 === 'object' ? remoteMeta.sha256 : {};
+    return [
+      String(remoteMeta.version || ''),
+      String(remoteMeta.minLoaderVersion || ''),
+      String(hashes['app.js'] || '').trim().toLowerCase(),
+      String(hashes['styles.css'] || '').trim().toLowerCase(),
+    ].join('\n');
+  }
+
+  function verifyEd25519Signature(payload, sigBase64, publicKeyPem, nodeReq) {
+    if (!publicKeyPem || !sigBase64 || typeof sigBase64 !== 'string') return false;
+    try {
+      var crypto = nodeReq('crypto');
+      if (typeof crypto.verify !== 'function') return false;
+      var Buf = typeof Buffer !== 'undefined' ? Buffer : nodeReq('buffer').Buffer;
+      var data = Buf.from(payload, 'utf8');
+      var sig = Buf.from(sigBase64.trim(), 'base64');
+      if (!sig.length) return false;
+      return Boolean(crypto.verify(null, data, publicKeyPem, sig));
     } catch (_) {
       return false;
     }
@@ -277,8 +305,20 @@
         return;
       }
 
+      var pinnedKey = typeof OTA_PUBLIC_KEY_PEM === 'string' ? OTA_PUBLIC_KEY_PEM.trim() : '';
       var nodeReq = getNodeRequire();
       var extRoot = getExtensionRoot();
+      if (!pinnedKey) {
+        setStatus({
+          state: 'available',
+          remoteVersion: remoteMeta.version,
+          changelog: remoteChangelog,
+          message: 'v' + remoteMeta.version + ' available',
+        });
+        showUpdateToast('CrewCut v' + remoteMeta.version + ' is available — download the latest signed installer');
+        return;
+      }
+
       if (!nodeReq || !extRoot) {
         setStatus({
           state: 'available',
@@ -299,7 +339,8 @@
         newJs && newJs.length > 500 &&
         newCss && newCss.length > 500 &&
         verifySha256(newJs, hashes['app.js'], nodeReq) &&
-        verifySha256(newCss, hashes['styles.css'], nodeReq);
+        verifySha256(newCss, hashes['styles.css'], nodeReq) &&
+        verifyEd25519Signature(buildSignedPayload(remoteMeta), remoteMeta.signature, pinnedKey, nodeReq);
 
       if (!validContent) {
         setStatus({ state: 'error', remoteVersion: remoteMeta.version, message: 'Update check failed' });

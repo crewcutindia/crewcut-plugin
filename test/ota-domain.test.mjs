@@ -15,7 +15,32 @@ function sha256(content) {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
-function createUpdaterSandbox({ remoteMeta, localVersion = '1.0.3', appText, cssText }) {
+function buildSignedPayload(meta) {
+  const hashes = meta && meta.sha256 && typeof meta.sha256 === 'object' ? meta.sha256 : {};
+  return [
+    String(meta.version || ''),
+    String(meta.minLoaderVersion || ''),
+    String(hashes['app.js'] || '').trim().toLowerCase(),
+    String(hashes['styles.css'] || '').trim().toLowerCase(),
+  ].join('\n');
+}
+
+function generateOtaKeypair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return {
+    publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }),
+    privateKey,
+  };
+}
+
+function signMeta(meta, privateKey) {
+  const payload = Buffer.from(buildSignedPayload(meta), 'utf8');
+  return Object.assign({}, meta, {
+    signature: crypto.sign(null, payload, privateKey).toString('base64'),
+  });
+}
+
+function createUpdaterSandbox({ remoteMeta, localVersion = '1.0.3', appText, cssText, publicKeyPem = '' }) {
   const files = new Map([
     ['/extension/client/version.json', JSON.stringify({ version: localVersion, changelog: 'Initial' })],
   ]);
@@ -55,6 +80,7 @@ function createUpdaterSandbox({ remoteMeta, localVersion = '1.0.3', appText, css
     },
   });
   const context = {
+    Buffer,
     setTimeout: () => 0,
     clearTimeout() {},
     fetch: async (url) => ({
@@ -77,7 +103,13 @@ function createUpdaterSandbox({ remoteMeta, localVersion = '1.0.3', appText, css
       toFsPath: (p) => p,
     },
   };
-  const loader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8');
+  let loader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8');
+  if (publicKeyPem) {
+    loader = loader.replace(
+      "var OTA_PUBLIC_KEY_PEM = '';",
+      'var OTA_PUBLIC_KEY_PEM = ' + JSON.stringify(publicKeyPem) + ';'
+    );
+  }
   vm.runInNewContext(loader, context);
   return {
     files,
@@ -216,14 +248,56 @@ test('OTA app migrates settings, existing links, username display, UI patches, a
   assert.deepEqual(deleted, ['/tmp/cut.mp4']);
 });
 
-test('OTA updater applies newer valid update atomically, avoids loops, checks sha256 and reinstall gate', async () => {
+test('OTA updater blocks unsigned self-rewrites by default and verifies Ed25519 signatures when pinned', async () => {
   const metadata = JSON.parse(fs.readFileSync(new URL('../client/version.json', import.meta.url), 'utf8'));
   const css = fs.readFileSync(new URL('../client/styles.css', import.meta.url), 'utf8');
   assert.equal(metadata.sha256['app.js'], sha256(app));
   assert.equal(metadata.sha256['styles.css'], sha256(css));
 
-  // 1. Upgrades 1.0.4 -> 1.0.5 atomically with safe textContent toast
-  const s1 = createUpdaterSandbox({ remoteMeta: metadata, localVersion: '1.0.4', appText: app, cssText: css });
+  // 0. Default unpinned loader NEVER writes unsigned remote files; notifies user to download signed installer
+  const sUnpinned = createUpdaterSandbox({ remoteMeta: metadata, localVersion: '1.0.4', appText: app, cssText: css });
+  await sUnpinned.updater.checkAndApplyUpdates();
+  assert.equal(sUnpinned.updater.getStatus().state, 'available');
+  assert.equal(sUnpinned.files.has('/extension/client/app.js'), false);
+  assert.equal(sUnpinned.files.has('/extension/client/styles.css'), false);
+  assert.equal(JSON.parse(sUnpinned.files.get('/extension/client/version.json')).version, '1.0.4');
+  assert.match(sUnpinned.toasts[0].textContent, /signed installer/i);
+
+  const { publicKeyPem, privateKey } = generateOtaKeypair();
+  const signedMeta = signMeta(metadata, privateKey);
+
+  // 1. Pinned loader rejects unsigned remote metadata without writing files
+  const sUnsigned = createUpdaterSandbox({
+    remoteMeta: metadata,
+    localVersion: '1.0.4',
+    appText: app,
+    cssText: css,
+    publicKeyPem,
+  });
+  await sUnsigned.updater.checkAndApplyUpdates();
+  assert.equal(sUnsigned.updater.getStatus().state, 'error');
+  assert.equal(sUnsigned.files.has('/extension/client/app.js'), false);
+
+  // 2. Pinned loader rejects tampered Ed25519 signature without writing files
+  const sBadSig = createUpdaterSandbox({
+    remoteMeta: Object.assign({}, signedMeta, { signature: Buffer.from('bad-signature').toString('base64') }),
+    localVersion: '1.0.4',
+    appText: app,
+    cssText: css,
+    publicKeyPem,
+  });
+  await sBadSig.updater.checkAndApplyUpdates();
+  assert.equal(sBadSig.updater.getStatus().state, 'error');
+  assert.equal(sBadSig.files.has('/extension/client/app.js'), false);
+
+  // 3. Pinned loader upgrades 1.0.4 -> current atomically when Ed25519 signature & hashes match
+  const s1 = createUpdaterSandbox({
+    remoteMeta: signedMeta,
+    localVersion: '1.0.4',
+    appText: app,
+    cssText: css,
+    publicKeyPem,
+  });
   await s1.updater.checkAndApplyUpdates();
   assert.equal(s1.files.get('/extension/client/app.js'), app);
   assert.equal(JSON.parse(s1.files.get('/extension/client/version.json')).version, metadata.version);
@@ -232,24 +306,36 @@ test('OTA updater applies newer valid update atomically, avoids loops, checks sh
   assert.equal(s1.toasts[0].innerHTML, undefined);
   assert.match(s1.toasts[0].textContent, new RegExp(metadata.version.replace(/\./g, '\\.')));
 
-  // 2. Subsequent check sees local version.json 1.0.5 and does NOT re-download or spam toast
+  // 4. Subsequent check sees local version.json and does NOT re-download or spam toast
   await s1.updater.checkAndApplyUpdates();
   assert.equal(s1.updater.getStatus().state, 'current');
   assert.equal(s1.toasts.length, 1);
 
-  // 3. Rejects mismatched SHA-256 without overwriting local files
-  const badHash = Object.assign({}, metadata, {
+  // 5. Rejects mismatched SHA-256 without overwriting local files
+  const badHash = signMeta(Object.assign({}, metadata, {
     version: '9.9.9',
     sha256: { 'app.js': '0'.repeat(64), 'styles.css': sha256(css) },
+  }), privateKey);
+  const s2 = createUpdaterSandbox({
+    remoteMeta: badHash,
+    localVersion: metadata.version,
+    appText: app,
+    cssText: css,
+    publicKeyPem,
   });
-  const s2 = createUpdaterSandbox({ remoteMeta: badHash, localVersion: metadata.version, appText: app, cssText: css });
   await s2.updater.checkAndApplyUpdates();
   assert.equal(s2.updater.getStatus().state, 'error');
   assert.equal(s2.files.has('/extension/client/app.js'), false);
 
-  // 4. Prompts reinstall when minLoaderVersion exceeds current loader
-  const needsReinstall = Object.assign({}, metadata, { version: '1.1.0', minLoaderVersion: '1.1.0' });
-  const s3 = createUpdaterSandbox({ remoteMeta: needsReinstall, localVersion: metadata.version, appText: app, cssText: css });
+  // 6. Prompts reinstall when minLoaderVersion exceeds current loader
+  const needsReinstall = signMeta(Object.assign({}, metadata, { version: '1.1.0', minLoaderVersion: '1.1.0' }), privateKey);
+  const s3 = createUpdaterSandbox({
+    remoteMeta: needsReinstall,
+    localVersion: metadata.version,
+    appText: app,
+    cssText: css,
+    publicKeyPem,
+  });
   await s3.updater.checkAndApplyUpdates();
   assert.equal(s3.updater.getStatus().state, 'reinstall');
   assert.equal(s3.files.has('/extension/client/app.js'), false);
@@ -352,4 +438,105 @@ test('stuck hybrid 1.0.5/1.0.8 OTA install gets reinstall prompt and friendly li
   await delBtn.listeners.click[0]();
   assert.match(elements.get('feedback-error').textContent, /Reinstall the latest CrewCut package/);
   assert.doesNotMatch(elements.get('feedback-error').textContent, /is not a function/);
+});
+
+test('loader.js rejects HTTP redirects via redirect: error', async () => {
+  const loader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8');
+  let seenOptions = null;
+  const context = {
+    setTimeout: () => 0,
+    clearTimeout() {},
+    fetch: async (_url, options) => {
+      seenOptions = options;
+      throw new TypeError('redirect blocked');
+    },
+    window: { addEventListener() {} },
+  };
+  vm.runInNewContext(loader, context);
+  await context.CrewCutUpdater.checkAndApplyUpdates();
+  assert.equal(seenOptions.redirect, 'error');
+});
+
+test('api.js sends redirect: error on API-key requests and sign-ota-manifest.mjs produces verifiable Ed25519 signature', async () => {
+  const apiMod = require('../client/lib/api.js');
+  let seenInit = null;
+  const client = apiMod.createApiClient({
+    apiKey: 'cc_live_0123456789abcdef',
+    apiBaseUrl: 'https://example.supabase.co/functions/v1',
+    fetchImpl: async (_url, init) => {
+      seenInit = init;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  await client.getContext();
+  assert.equal(seenInit.redirect, 'error');
+
+  // Interrupted-update rollback: rename fails on version.json after app.js was replaced -> original app.js restored.
+  const { publicKeyPem, privateKey } = generateOtaKeypair();
+  const os = await import('node:os');
+  const { execFileSync } = await import('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-ota-test-'));
+  try {
+    const keyPath = path.join(tmpDir, 'key.pem');
+    const clientDir = path.join(tmpDir, 'client');
+    fs.mkdirSync(clientDir);
+    const appText = '/* app bundle ' + 'x'.repeat(600) + ' */';
+    const cssText = '/* css bundle ' + 'y'.repeat(600) + ' */';
+    fs.writeFileSync(keyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }), 'utf8');
+    fs.writeFileSync(path.join(clientDir, 'app.js'), appText, 'utf8');
+    fs.writeFileSync(path.join(clientDir, 'styles.css'), cssText, 'utf8');
+    fs.writeFileSync(path.join(clientDir, 'version.json'), JSON.stringify({ version: '1.2.0', minLoaderVersion: '1.0.8' }), 'utf8');
+
+    execFileSync(process.execPath, [path.resolve('scripts/sign-ota-manifest.mjs'), clientDir], {
+      env: Object.assign({}, process.env, { CREWCUT_OTA_PRIVATE_KEY_FILE: keyPath }),
+    });
+    const signedMeta = JSON.parse(fs.readFileSync(path.join(clientDir, 'version.json'), 'utf8'));
+    assert.ok(signedMeta.signature);
+
+    const sb = createUpdaterSandbox({ remoteMeta: signedMeta, localVersion: '1.0.8', appText, cssText, publicKeyPem });
+    await sb.updater.checkAndApplyUpdates();
+    assert.equal(sb.updater.getStatus().state, 'updated');
+
+    // Simulate crash/failure renaming version.json mid-update; app.js must revert to original content.
+    const origApp = '/* original app */';
+    const rollbackFiles = new Map([
+      ['/extension/client/version.json', JSON.stringify({ version: '1.0.8' })],
+      ['/extension/client/app.js', origApp],
+      ['/extension/client/styles.css', '/* original css */'],
+    ]);
+    let renameCount = 0;
+    const rbNodeReq = (name) => {
+      if (name === 'crypto') return crypto;
+      if (name === 'path') return path.posix;
+      if (name === 'fs') {
+        return {
+          readFileSync: (p) => { if (!rollbackFiles.has(p)) throw new Error('ENOENT'); return rollbackFiles.get(p); },
+          writeFileSync: (p, c) => rollbackFiles.set(p, c),
+          renameSync: (from, to) => {
+            renameCount += 1;
+            if (renameCount === 3) throw Object.assign(new Error('EPERM: simulated crash'), { code: 'EPERM' });
+            rollbackFiles.set(to, rollbackFiles.get(from));
+            rollbackFiles.delete(from);
+          },
+          unlinkSync: (p) => rollbackFiles.delete(p),
+        };
+      }
+      throw new Error('Unexpected module: ' + name);
+    };
+    const rbCtx = {
+      Buffer, setTimeout: () => 0, clearTimeout() {},
+      fetch: async (url) => ({ ok: true, json: async () => signedMeta, text: async () => (url.includes('/app.js') ? appText : cssText) }),
+      document: { createElement: () => ({ style: {}, appendChild() {}, setAttribute() {}, addEventListener() {} }), createTextNode: (t) => ({ textContent: t }), body: { appendChild() {} } },
+      window: { addEventListener() {}, location: { reload() {} } },
+      CrewCutCep: { getCepRuntime: () => ({ getSystemPath: () => '/extension' }), getNodeRequire: () => rbNodeReq, toFsPath: (p) => p },
+    };
+    const pinnedLoader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8')
+      .replace("var OTA_PUBLIC_KEY_PEM = '';", 'var OTA_PUBLIC_KEY_PEM = ' + JSON.stringify(publicKeyPem) + ';');
+    vm.runInNewContext(pinnedLoader, rbCtx);
+    await rbCtx.CrewCutUpdater.checkAndApplyUpdates();
+    assert.equal(rollbackFiles.get('/extension/client/app.js'), origApp);
+    assert.equal(rbCtx.CrewCutUpdater.getStatus().state, 'error');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -601,7 +601,8 @@
       var fs = nodeReq('fs');
       var path = nodeReq('path');
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      var tmpPath = filePath + '.tmp';
+      var pid = typeof process !== 'undefined' && process && process.pid ? process.pid : '0';
+      var tmpPath = filePath + '.' + pid + '-' + Date.now() + '-' + Math.random().toString(16).slice(2) + '.tmp';
       try {
         fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
         fs.renameSync(tmpPath, filePath);
@@ -673,8 +674,18 @@
     }
     var res = window.cep.fs.showOpenDialog(false, false, title || 'Select project file', '', []);
     if (!res || res.err !== 0 || !res.data || !res.data.length) return null;
-    var pickedPath = toFsPath(res.data[0], null);
+    var nodeReq = getNodeRequire();
+    var urlMod = null;
+    if (nodeReq) {
+      try { urlMod = nodeReq('url'); } catch (_) {}
+    }
+    var pickedPath = toFsPath(res.data[0], urlMod);
     return statFile(pickedPath);
+  }
+
+  function isLoopbackHost(hostname) {
+    var host = String(hostname || '').toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
   }
 
   var DEFAULT_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
@@ -691,8 +702,8 @@
     } catch (_) {
       return Promise.reject(new Error('Invalid upload URL.'));
     }
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      return Promise.reject(new Error('Unsupported upload URL protocol: ' + parsedUrl.protocol));
+    if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLoopbackHost(parsedUrl.hostname))) {
+      return Promise.reject(new Error('Unsupported upload URL protocol: ' + parsedUrl.protocol + ' (use https:// or loopback http://).'));
     }
     var timeoutMs = Number(o.timeoutMs);
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {

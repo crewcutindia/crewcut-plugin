@@ -5,7 +5,7 @@
   "publishedAt": "2026-12-25T10:34:29Z",
   "changelog": "Hides internal Connection endpoints (Edge Functions URL / Web App Origin) from the link screen while keeping config.json overrides available internally.",
   "sha256": {
-    "app.js": "50f248c84a569b0301c2338a9caa5091e058b78e5a857be07556fc3422f95340",
+    "app.js": "c2f3bd169b4e36d32ae5800c16b1bfbeff39f99aadd31ab512e04f7c3cddc7c2",
     "styles.css": "bf3e1e83bd184f9d9b27fa7e34c7388f85d5347b1d59abbb503126cdd09f4c3c"
   }
 }

@@ -23,17 +23,20 @@ echo.
 echo [*] Preparing installation directory: %TARGET_DIR%
 
 if not exist "%EXT_DIR%" (
-    mkdir "%EXT_DIR%" 2>nul
+    mkdir "%EXT_DIR%"
+    if !errorlevel! neq 0 goto :fail
 )
 
 :: Clean previous installation
 if exist "%TARGET_DIR%" (
     echo     - Removing existing installation...
-    rmdir /s /q "%TARGET_DIR%" 2>nul
+    rmdir /s /q "%TARGET_DIR%"
+    if !errorlevel! neq 0 goto :fail
 )
 
 :: 3. Copy files to destination
-mkdir "%TARGET_DIR%" 2>nul
+mkdir "%TARGET_DIR%"
+if errorlevel 1 goto :fail
 set "SRC_DIR=%~dp0"
 
 echo.
@@ -41,21 +44,23 @@ echo [*] Copying plugin files...
 
 if exist "%SRC_DIR%CSXS" (
     xcopy /e /i /y "%SRC_DIR%CSXS" "%TARGET_DIR%\CSXS" >nul
+    if !errorlevel! neq 0 goto :fail
 )
 if exist "%SRC_DIR%client" (
     xcopy /e /i /y "%SRC_DIR%client" "%TARGET_DIR%\client" >nul
+    if !errorlevel! neq 0 goto :fail
 )
 if exist "%SRC_DIR%host" (
     xcopy /e /i /y "%SRC_DIR%host" "%TARGET_DIR%\host" >nul
+    if !errorlevel! neq 0 goto :fail
 )
 if exist "%SRC_DIR%node_modules" (
     xcopy /e /i /y "%SRC_DIR%node_modules" "%TARGET_DIR%\node_modules" >nul
-)
-if exist "%SRC_DIR%.debug" (
-    copy /y "%SRC_DIR%.debug" "%TARGET_DIR%\.debug" >nul
+    if !errorlevel! neq 0 goto :fail
 )
 if exist "%SRC_DIR%package.json" (
     copy /y "%SRC_DIR%package.json" "%TARGET_DIR%\package.json" >nul
+    if !errorlevel! neq 0 goto :fail
 )
 
 echo.
@@ -67,3 +72,14 @@ echo  Open it via: Window ^> Extensions ^> CrewCut
 echo ===================================================
 echo.
 pause
+exit /b 0
+
+:fail
+echo.
+echo ===================================================
+echo  [ERROR] CrewCut Plugin installation failed!
+echo  Close Adobe Premiere Pro / After Effects and retry.
+echo ===================================================
+echo.
+pause
+exit /b 1

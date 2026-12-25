@@ -300,7 +300,7 @@ class ResolveScriptTests(unittest.TestCase):
                 return FakeResponse(body=b'{"success":true}')
             return FakeResponse(body=b'{"success":true,"file":{"id":"f1"}}')
 
-        with mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen):
+        with mock.patch.object(self.mod, "_urlopen_safe", side_effect=fake_urlopen):
             res = self.mod.upload_project_file("cc_live_secret", "proj1", tmp_file, remaining_bytes=100)
         self.assertEqual(res["file"]["id"], "f1")
         self.assertEqual(len(seen), 3)
@@ -496,6 +496,8 @@ class ResolveScriptTests(unittest.TestCase):
         def fake_urlopen(req, timeout=None):
             if req.get_method() == "POST":
                 return FakeResponse(headers={"Location": "/uploads/u1"})
+            if req.get_method() == "HEAD":
+                return FakeResponse(headers={"Upload-Offset": "0"})
             attempts.append((req.headers.get("Upload-offset") or req.headers.get("Upload-Offset"), req.data))
             if len(attempts) <= len(transient_errors):
                 raise transient_errors[len(attempts) - 1]
@@ -509,7 +511,7 @@ class ResolveScriptTests(unittest.TestCase):
                 return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"},
             ),
             mock.patch.object(self.mod, "call_nle", return_value={"ok": True}),
-            mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_urlopen),
+            mock.patch.object(self.mod, "_urlopen_safe", side_effect=fake_urlopen),
             mock.patch.object(self.mod.time, "sleep", side_effect=lambda s: sleeps.append(s)),
         ):
             self.mod.upload_export("cc_live_0123456789abcdef", video_path)
@@ -525,6 +527,8 @@ class ResolveScriptTests(unittest.TestCase):
         def fake_429(req, timeout=None):
             if req.get_method() == "POST":
                 return FakeResponse(headers={"Location": "/uploads/u1"})
+            if req.get_method() == "HEAD":
+                return FakeResponse(headers={"Upload-Offset": "0"})
             calls_429.append(1)
             if len(calls_429) == 1:
                 raise urllib.error.HTTPError("https://up.example/tus/u1", 429, "Too Many Requests", {}, io.BytesIO(b"slow"))
@@ -538,7 +542,7 @@ class ResolveScriptTests(unittest.TestCase):
                 return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"},
             ),
             mock.patch.object(self.mod, "call_nle", return_value={"ok": True}),
-            mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_429),
+            mock.patch.object(self.mod, "_urlopen_safe", side_effect=fake_429),
             mock.patch.object(self.mod.time, "sleep", side_effect=lambda s: sleeps.append(s)),
         ):
             self.mod.upload_export("cc_live_0123456789abcdef", video_path)
@@ -561,7 +565,7 @@ class ResolveScriptTests(unittest.TestCase):
                 "call_upload_sign",
                 return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"},
             ),
-            mock.patch.object(self.mod.urllib.request, "urlopen", side_effect=fake_400),
+            mock.patch.object(self.mod, "_urlopen_safe", side_effect=fake_400),
             mock.patch.object(self.mod.time, "sleep", side_effect=lambda s: sleeps.append(s)),
         ):
             with self.assertRaises(self.mod.CrewCutError):
@@ -667,7 +671,7 @@ class ResolveScriptTests(unittest.TestCase):
 
             win.On.loadMoreCuts.Clicked(None)
             win.On.workerSignal.Clicked(None)
-            self.assertEqual(offsets, [0, 2, 2])
+            self.assertEqual(offsets, [0, 2, 0, 2])
 
     def test_open_http_url_rejects_non_http_schemes_at_all_call_sites(self):
         with mock.patch.object(self.mod.webbrowser, "open", return_value=True) as mock_open:
@@ -733,6 +737,246 @@ class ResolveScriptTests(unittest.TestCase):
             win.On.link.Clicked(None)
             win.On.workerSignal.Clicked(None)
         self.assertIn("512 B / 4.0 KB", win.Find("storage").Text)
+
+    def test_upload_url_validation_rejects_non_loopback_http_and_file_urls(self):
+        tmp_file = os.path.join(self.tmpdir.name, "clip.mp4")
+        Path(tmp_file).write_bytes(b"data")
+
+        # _tus_request rejects non-loopback http:// and file://
+        with mock.patch.object(self.mod, "_urlopen_safe") as mock_urlopen:
+            for bad in ("http://evil.example/tus", "file:///etc/passwd", "ftp://example.com/a", ""):
+                with self.assertRaises(self.mod.CrewCutError):
+                    self.mod._tus_request(bad, "POST", {})
+            mock_urlopen.assert_not_called()
+
+        # upload_project_file rejects insecure uploadUrl from upload-sign
+        with (
+            mock.patch.object(self.mod, "_request_json", return_value={"uploadUrl": "http://evil.example/up", "mode": "direct"}),
+            mock.patch.object(self.mod, "_urlopen_safe") as mock_urlopen,
+        ):
+            with self.assertRaises(self.mod.CrewCutError):
+                self.mod.upload_project_file("cc_live_secret", "p1", tmp_file)
+            mock_urlopen.assert_not_called()
+
+        # upload_export rejects insecure endpoint and insecure resolved Location header
+        with (
+            mock.patch.object(self.mod, "call_upload_sign", return_value={"tusEndpoint": "http://evil.example/tus", "videoId": "v1"}),
+            mock.patch.object(self.mod, "_urlopen_safe") as mock_urlopen,
+        ):
+            with self.assertRaises(self.mod.CrewCutError):
+                self.mod.upload_export("cc_live_secret", tmp_file)
+            mock_urlopen.assert_not_called()
+
+        with (
+            mock.patch.object(self.mod, "call_upload_sign", return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"}),
+            mock.patch.object(self.mod, "_tus_request", return_value=FakeResponse(headers={"Location": "http://evil.example/u1"})),
+        ):
+            with self.assertRaises(self.mod.CrewCutError):
+                self.mod.upload_export("cc_live_secret", tmp_file)
+
+        # Loopback http URLs are allowed
+        self.assertEqual(self.mod._validate_upload_url("http://127.0.0.1:8080/tus"), "http://127.0.0.1:8080/tus")
+        self.assertEqual(self.mod._validate_upload_url("http://localhost:8080/tus"), "http://localhost:8080/tus")
+        self.assertEqual(self.mod._validate_upload_url("http://[::1]:8080/tus"), "http://[::1]:8080/tus")
+
+    def test_tus_409_423_head_recovery_post_retry_and_offset_upper_bound(self):
+        payload = b"0123456789ABCDEF"
+        video_path = os.path.join(self.tmpdir.name, "conflict.mp4")
+        Path(video_path).write_bytes(payload)
+
+        calls = []
+
+        def fake_conflict(req, timeout=None):
+            method = req.get_method()
+            calls.append(method)
+            if method == "POST":
+                if calls.count("POST") == 1:
+                    raise urllib.error.HTTPError("https://up.example/tus", 503, "Unavailable", {}, io.BytesIO(b"retry"))
+                return FakeResponse(headers={"Location": "/uploads/u1"})
+            if method == "PATCH":
+                if calls.count("PATCH") == 1:
+                    raise urllib.error.HTTPError("https://up.example/tus/u1", 409, "Conflict", {}, io.BytesIO(b"conflict"))
+                if calls.count("PATCH") == 2:
+                    raise urllib.error.HTTPError("https://up.example/tus/u1", 423, "Locked", {}, io.BytesIO(b"locked"))
+                return FakeResponse(headers={"Upload-Offset": str(len(payload))})
+            if method == "HEAD":
+                # First HEAD syncs to 6 (server already wrote 6 bytes), second HEAD advances to 16 (done)
+                if calls.count("HEAD") == 1:
+                    return FakeResponse(headers={"Upload-Offset": "6"})
+                return FakeResponse(headers={"Upload-Offset": str(len(payload))})
+            raise AssertionError("Unexpected method: " + method)
+
+        progress = []
+        with (
+            mock.patch.object(self.mod, "CHUNK_SIZE", 20),
+            mock.patch.object(self.mod, "call_upload_sign", return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"}),
+            mock.patch.object(self.mod, "call_nle", return_value={"ok": True}),
+            mock.patch.object(self.mod, "_urlopen_safe", side_effect=fake_conflict),
+            mock.patch.object(self.mod.time, "sleep"),
+        ):
+            self.mod.upload_export("cc_live_0123456789abcdef", video_path, on_progress=progress.append)
+        self.assertEqual(calls, ["POST", "POST", "PATCH", "HEAD", "PATCH", "HEAD"])
+        self.assertEqual(progress[-1], 100)
+
+        # Reject server offset exceeding offset + len(chunk)
+        def fake_jump(req, timeout=None):
+            if req.get_method() == "POST":
+                return FakeResponse(headers={"Location": "/uploads/u1"})
+            return FakeResponse(headers={"Upload-Offset": "12"})
+
+        with (
+            mock.patch.object(self.mod, "CHUNK_SIZE", 5),
+            mock.patch.object(self.mod, "call_upload_sign", return_value={"tusEndpoint": "https://up.example/tus", "videoId": "v1"}),
+            mock.patch.object(self.mod, "_urlopen_safe", side_effect=fake_jump),
+        ):
+            with self.assertRaises(self.mod.CrewCutError):
+                self.mod.upload_export("cc_live_0123456789abcdef", video_path)
+
+    def test_on_worker_signal_exception_unlocks_buttons_and_caches_worker_signal(self):
+        win, ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        find_calls = []
+        orig_find = win.Find
+        win.Find = lambda wid: (find_calls.append(wid), orig_find(wid))[1]
+
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", return_value={"user": {"storageLimitBytes": "not-a-number"}, "recentVideos": []}),
+        ):
+            win.On.link.Clicked(None)
+            # workerSignal must have been cached on UI thread before calling start_worker
+            self.assertNotIn("workerSignal", find_calls)
+            win.On.workerSignal.Clicked(None)
+
+        self.assertTrue(win.Find("link").Enabled)
+        self.assertTrue(win.Find("upload").Enabled)
+        self.assertTrue(len(win.Find("status").Text) > 0)
+        self.assertEqual(ui.queued[0][0], orig_find("workerSignal"))
+
+    def test_send_reply_preserves_text_on_failure_and_clears_on_success(self):
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", side_effect=[
+                {"user": {"email": "ed@crewcut.in"}, "recentVideos": [{"id": "v1", "title": "Cut 1"}]},
+                {"comments": [{"id": "c1", "timecodeSeconds": 1.0, "text": "Hi"}]},
+            ]),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            win.On.loadComments.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+
+        win.Find("replyText").Text = "Keep me"
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", side_effect=self.mod.CrewCutError("Reply failed")),
+        ):
+            win.On.replySend.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+        self.assertEqual(win.Find("replyText").Text, "Keep me")
+        self.assertIn("Reply failed", win.Find("status").Text)
+
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", side_effect=[
+                {"ok": True},
+                {"comments": [{"id": "c1", "timecodeSeconds": 1.0, "text": "Hi"}]},
+            ]),
+        ):
+            win.On.replySend.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+        self.assertEqual(win.Find("replyText").Text, "")
+
+    def test_frame_rate_regex_timecode_valueerror_group_comments_and_quote_safe(self):
+        class FakeTimeline:
+            def __init__(self, raw):
+                self.raw = raw
+
+            def GetSetting(self, _name):
+                return self.raw
+
+        self.assertAlmostEqual(self.mod._frame_rate(FakeTimeline("23.976 DF")), 23.976)
+        self.assertAlmostEqual(self.mod._frame_rate(FakeTimeline("59.94 fps")), 59.94)
+        self.assertEqual(self.mod._frame_rate(FakeTimeline("invalid")), 24.0)
+        self.assertEqual(self.mod._timecode_to_frames("xx:yy:zz:00", 24, 0), (0, False))
+
+        grouped = self.mod._group_comments([
+            {"text": "no id 1"},
+            {"text": "no id 2"},
+            {"id": "c1", "text": "top"},
+            {"id": "r1", "parentId": "c1", "text": "reply"},
+        ])
+        self.assertEqual(len(grouped), 4)
+        self.assertTrue(grouped[-1].get("isReply"))
+
+        seen_urls = []
+        with mock.patch.object(self.mod, "_request_json", side_effect=lambda url, *args: seen_urls.append(url) or {}):
+            self.mod.call_list_files("k", "a/b&c=1", "d/e&f=2")
+            self.mod.call_file_download_url("k", "x/y&z=3")
+        self.assertIn("projectId=a%2Fb%26c%3D1", seen_urls[0])
+        self.assertIn("folderId=d%2Fe%26f%3D2", seen_urls[0])
+        self.assertIn("fileId=x%2Fy%26z%3D3", seen_urls[1])
+
+    def test_upload_and_upload_file_refresh_context_storage(self):
+        win, _ui = self._launch_ui()
+        win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+        initial_ctx = {
+            "user": {"email": "ed@crewcut.in", "storageUsedBytes": 0, "storageLimitBytes": 10000},
+            "folders": [{"id": "f1", "name": "Client"}],
+            "recentVideos": [],
+        }
+        after_upload_ctx = {
+            "user": {"email": "ed@crewcut.in", "storageUsedBytes": 2048, "storageLimitBytes": 10000},
+            "folders": [{"id": "f1", "name": "Client"}],
+            "recentVideos": [{"id": "v1", "title": "New Cut", "status": "processing"}],
+        }
+        after_file_ctx = {
+            "user": {"email": "ed@crewcut.in", "storageUsedBytes": 4096, "storageLimitBytes": 10000},
+            "folders": [{"id": "f1", "name": "Client"}],
+            "recentVideos": [{"id": "v1", "title": "New Cut", "status": "processing"}],
+        }
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", side_effect=[initial_ctx, after_upload_ctx, after_file_ctx]),
+            mock.patch.object(self.mod, "upload_export", return_value={"videoId": "v1", "reviewUrl": "https://app.crewcut.in/r/1"}),
+            mock.patch.object(self.mod, "upload_project_file", return_value={"success": True}),
+            mock.patch.object(self.mod, "call_list_files", return_value={"files": [{"id": "file1", "name": "proj.drp", "size_bytes": 2048}]}),
+        ):
+            win.On.link.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+
+            win.Find("filePath").Text = "C:/tmp/out.mp4"
+            win.On.upload.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertIn("2.0 KB", win.Find("storage").Text)
+            self.assertEqual(len(win.Find("cuts").items), 1)
+
+            win.Find("folders").CurrentIndex = 1
+            win.Find("companionPath").Text = "C:/tmp/proj.drp"
+            win.On.uploadFile.Clicked(None)
+            win.On.workerSignal.Clicked(None)
+            self.assertIn("4.0 KB", win.Find("storage").Text)
+            self.assertEqual(len(win.Find("files").items), 1)
+
+    def test_safe_redirect_handler_blocks_downgrade_and_strips_api_key_cross_origin(self):
+        handler = self.mod._SafeRedirectHandler()
+        orig_req = self.mod.urllib.request.Request(
+            "https://sobbjbnalljbqifzcqcf.supabase.co/functions/v1/file-storage",
+            headers={"x-crewcut-api-key": "cc_live_secret", "Authorization": "Bearer tok", "Cookie": "sid=secret"},
+            method="GET",
+        )
+        with self.assertRaises(self.mod.CrewCutError):
+            handler.redirect_request(orig_req, None, 302, "Found", {}, "http://evil.example/steal")
+        with self.assertRaises(self.mod.CrewCutError):
+            handler.redirect_request(orig_req, None, 302, "Found", {}, "file:///C:/Windows/System32/drivers/etc/hosts")
+        redirected = handler.redirect_request(orig_req, None, 302, "Found", {}, "https://other.example/upload")
+        self.assertIsNotNone(redirected)
+        hdrs = {k.lower(): v for k, v in dict(redirected.header_items()).items()}
+        self.assertNotIn("x-crewcut-api-key", hdrs)
+        self.assertNotIn("authorization", hdrs)
+        self.assertNotIn("cookie", hdrs)
 
 
 if __name__ == "__main__":

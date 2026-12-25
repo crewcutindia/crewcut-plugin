@@ -13,6 +13,7 @@ import math
 import mimetypes
 import os
 import queue
+import re
 import tempfile
 import threading
 import time
@@ -124,30 +125,29 @@ def _root_project_id(folder_id, folders):
 
 
 def _group_comments(comments):
+    items = list(comments or [])
     replies_by_parent = {}
     top_level = []
-    for comment in comments or []:
+    for comment in items:
         parent_id = comment.get("parentId")
         if parent_id:
             replies_by_parent.setdefault(parent_id, []).append(comment)
         else:
             top_level.append(comment)
     ordered = []
-    seen = set()
+    seen_obj_ids = set()
     for comment in top_level:
+        seen_obj_ids.add(id(comment))
+        ordered.append(comment)
         cid = comment.get("id")
         if cid:
-            seen.add(cid)
-        ordered.append(comment)
-        for reply in replies_by_parent.get(cid, []):
-            rid = reply.get("id")
-            if rid:
-                seen.add(rid)
-            item = dict(reply)
-            item["isReply"] = True
-            ordered.append(item)
-    for comment in comments or []:
-        if comment.get("id") not in seen:
+            for reply in replies_by_parent.get(cid, []):
+                seen_obj_ids.add(id(reply))
+                item = dict(reply)
+                item["isReply"] = True
+                ordered.append(item)
+    for comment in items:
+        if id(comment) not in seen_obj_ids:
             ordered.append(comment)
     return ordered
 
@@ -199,6 +199,51 @@ def _decode_response(response):
         return {"error": raw.decode("utf-8", "replace")[:500]}
 
 
+def _validate_upload_url(url, label="Upload URL"):
+    if not isinstance(url, str) or not url.strip():
+        raise CrewCutError(label + " is empty.")
+    cleaned = url.strip()
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+    except ValueError as exc:
+        raise CrewCutError("Invalid " + label.lower() + ".") from exc
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "https" and host:
+        return cleaned
+    if scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
+        return cleaned
+    raise CrewCutError(label + " must use https:// (or http:// for localhost).")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_upload_url(resolved, "Redirect URL")
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
+        if new_req is None:
+            return None
+        old_p = urllib.parse.urlparse(req.full_url)
+        new_p = urllib.parse.urlparse(resolved)
+        old_origin = (old_p.scheme.lower(), (old_p.hostname or "").lower(), old_p.port or (443 if old_p.scheme.lower() == "https" else 80))
+        new_origin = (new_p.scheme.lower(), (new_p.hostname or "").lower(), new_p.port or (443 if new_p.scheme.lower() == "https" else 80))
+        if new_origin != old_origin:
+            for key in list(new_req.headers.keys()):
+                if key.lower() in ("x-crewcut-api-key", "authorization", "accesskey", "cookie"):
+                    del new_req.headers[key]
+            for key in list(new_req.unredirected_hdrs.keys()):
+                if key.lower() in ("x-crewcut-api-key", "authorization", "accesskey", "cookie"):
+                    del new_req.unredirected_hdrs[key]
+        return new_req
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _urlopen_safe(req, timeout):
+    return _SAFE_OPENER.open(req, timeout=timeout)
+
+
 def _request_json(url, method="POST", payload=None, api_key=None):
     headers = {"Accept": "application/json"}
     data = None
@@ -209,7 +254,7 @@ def _request_json(url, method="POST", payload=None, api_key=None):
         data = json.dumps(payload or {}).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=45) as response:
+        with _urlopen_safe(req, timeout=45) as response:
             body = _decode_response(response)
     except urllib.error.HTTPError as exc:
         body = _decode_response(exc)
@@ -238,15 +283,17 @@ def call_encoding_progress(api_key, video_ids):
     return _request_json(API_BASE_URL + "/video-encoding-progress", "POST", {"videoIds": video_ids}, api_key)
 
 
+
+
 def call_list_files(api_key, project_id, folder_id=None):
-    qs = "action=list&projectId=" + urllib.parse.quote(str(project_id))
+    qs = "action=list&projectId=" + urllib.parse.quote(str(project_id), safe="")
     if folder_id and folder_id != project_id:
-        qs += "&folderId=" + urllib.parse.quote(str(folder_id))
+        qs += "&folderId=" + urllib.parse.quote(str(folder_id), safe="")
     return _request_json(API_BASE_URL + "/file-storage?" + qs, "GET", None, api_key)
 
 
 def call_file_download_url(api_key, file_id):
-    qs = "action=signed-url&json=true&fileId=" + urllib.parse.quote(str(file_id))
+    qs = "action=signed-url&json=true&fileId=" + urllib.parse.quote(str(file_id), safe="")
     return _request_json(API_BASE_URL + "/file-storage?" + qs, "GET", None, api_key)
 
 
@@ -278,6 +325,7 @@ def upload_project_file(api_key, project_id, file_path, folder_id=None, remainin
     upload_url = signed.get("uploadUrl") if isinstance(signed, dict) else None
     if not upload_url:
         raise CrewCutError("File upload sign failed.")
+    upload_url = _validate_upload_url(upload_url, "Upload URL")
     is_direct = signed.get("mode") == "direct"
     headers = {
         "Content-Type": signed.get("contentType") or content_type,
@@ -294,7 +342,7 @@ def upload_project_file(api_key, project_id, file_path, folder_id=None, remainin
             method=signed.get("method") or ("PUT" if is_direct else "POST"),
         )
         try:
-            with urllib.request.urlopen(req, timeout=1800) as response:
+            with _urlopen_safe(req, timeout=1800) as response:
                 result = _decode_response(response)
         except urllib.error.HTTPError as exc:
             body = _decode_response(exc)
@@ -314,23 +362,25 @@ def upload_project_file(api_key, project_id, file_path, folder_id=None, remainin
 
 def _is_retryable_tus_error(exc):
     if isinstance(exc, urllib.error.HTTPError):
-        return exc.code == 429 or 500 <= exc.code <= 599
+        return exc.code in (409, 423, 429) or 500 <= exc.code <= 599
     if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException)):
         return True
     return bool(getattr(exc, "retryable", False))
 
 
 def _tus_request(url, method, headers, data=None):
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    safe_url = _validate_upload_url(url, "Upload URL")
+    req = urllib.request.Request(safe_url, data=data, headers=headers, method=method)
     try:
-        return urllib.request.urlopen(req, timeout=120)
+        return _urlopen_safe(req, timeout=120)
     except urllib.error.HTTPError as exc:
         try:
             detail = exc.read().decode("utf-8", "replace")[:500]
         finally:
             exc.close()
         err = CrewCutError("Video upload failed (HTTP " + str(exc.code) + "): " + detail)
-        err.retryable = exc.code == 429 or 500 <= exc.code <= 599
+        err.status_code = exc.code
+        err.retryable = exc.code in (409, 423, 429) or 500 <= exc.code <= 599
         raise err
     except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
         err = CrewCutError("Video upload failed: " + str(exc))
@@ -385,6 +435,7 @@ def upload_export(
     if not endpoint or not signed.get("videoId"):
         raise CrewCutError("CrewCut did not return an upload session.")
 
+    endpoint = _validate_upload_url(endpoint, "Upload URL")
     metadata = "filename " + base64.b64encode(file_name.encode("utf-8")).decode("ascii")
     metadata += ",filetype " + base64.b64encode(mime_type.encode("ascii")).decode("ascii")
     headers = dict(auth_headers)
@@ -393,11 +444,28 @@ def upload_export(
         "Upload-Length": str(size_bytes),
         "Upload-Metadata": metadata,
     })
-    with _tus_request(endpoint, "POST", headers) as response:
-        location = response.headers.get("Location")
+    location = None
+    for attempt, delay in enumerate(_TUS_RETRY_DELAYS):
+        if delay:
+            time.sleep(delay)
+        try:
+            with _tus_request(endpoint, "POST", headers) as response:
+                location = response.headers.get("Location")
+            break
+        except (CrewCutError, urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
+            if not _is_retryable_tus_error(exc) or attempt + 1 >= len(_TUS_RETRY_DELAYS):
+                if isinstance(exc, CrewCutError):
+                    raise
+                if isinstance(exc, urllib.error.HTTPError):
+                    try:
+                        detail = exc.read().decode("utf-8", "replace")[:500]
+                    finally:
+                        exc.close()
+                    raise CrewCutError("Video upload failed (HTTP " + str(exc.code) + "): " + detail) from exc
+                raise CrewCutError("Video upload failed: " + str(exc)) from exc
     if not location:
         raise CrewCutError("The upload service did not return an upload location.")
-    upload_url = urllib.parse.urljoin(endpoint, location)
+    upload_url = _validate_upload_url(urllib.parse.urljoin(endpoint, location), "Upload Location URL")
 
     offset = 0
     with open(path, "rb") as video_file:
@@ -413,9 +481,36 @@ def upload_export(
                 "Content-Type": "application/offset+octet-stream",
             })
             next_offset = None
+            head_synced_offset = None
             for attempt, delay in enumerate(_TUS_RETRY_DELAYS):
                 if delay:
                     time.sleep(delay)
+                if attempt > 0:
+                    raw_head_off = None
+                    head_headers = dict(auth_headers)
+                    head_headers["Tus-Resumable"] = "1.0.0"
+                    try:
+                        with _tus_request(upload_url, "HEAD", head_headers) as head_resp:
+                            raw_head_off = head_resp.headers.get("Upload-Offset")
+                    except CrewCutError:
+                        raw_head_off = None
+                    if raw_head_off is not None:
+                        try:
+                            synced = int(raw_head_off)
+                        except ValueError as exc:
+                            raise CrewCutError("Upload server returned an invalid offset.") from exc
+                        if synced < 0 or synced > size_bytes:
+                            raise CrewCutError("Upload server returned an invalid offset.")
+                        if synced > offset:
+                            offset = synced
+                            head_synced_offset = synced
+                            break
+                        offset = synced
+                    video_file.seek(offset)
+                    chunk = video_file.read(min(CHUNK_SIZE, size_bytes - offset))
+                    if not chunk:
+                        raise CrewCutError("The video file ended before its reported size.")
+                    patch_headers["Upload-Offset"] = str(offset)
                 try:
                     with _tus_request(upload_url, "PATCH", patch_headers, chunk) as response:
                         next_offset = response.headers.get("Upload-Offset")
@@ -432,6 +527,10 @@ def upload_export(
                             raise CrewCutError("Video upload failed (HTTP " + str(exc.code) + "): " + detail) from exc
                         raise CrewCutError("Video upload failed: " + str(exc)) from exc
                     video_file.seek(offset)
+            if head_synced_offset is not None:
+                if on_progress:
+                    on_progress(min(100, int((offset * 100) / size_bytes)))
+                continue
             if next_offset is None:
                 new_offset = offset + len(chunk)
             else:
@@ -439,7 +538,7 @@ def upload_export(
                     new_offset = int(next_offset)
                 except ValueError as exc:
                     raise CrewCutError("Upload server returned an invalid offset.") from exc
-            if new_offset <= offset or new_offset > size_bytes:
+            if new_offset <= offset or new_offset > offset + len(chunk) or new_offset > size_bytes:
                 raise CrewCutError("Upload server returned an invalid offset.")
             offset = new_offset
             if on_progress:
@@ -460,9 +559,14 @@ def upload_export(
 def _frame_rate(timeline):
     try:
         raw_rate = timeline.GetSetting("timelineFrameRate")
-        return float(raw_rate)
+        match = re.match(r"^\s*(\d+(?:\.\d+)?)", str(raw_rate or ""))
+        if match:
+            rate = float(match.group(1))
+            if rate > 0 and math.isfinite(rate):
+                return rate
     except (AttributeError, TypeError, ValueError):
-        return 24.0
+        pass
+    return 24.0
 
 
 def _nominal_rate(rate):
@@ -479,7 +583,10 @@ def _timecode_to_frames(timecode, nominal, drop_frames):
     parts = text.replace(";", ":").split(":")
     if len(parts) != 4:
         return 0, False
-    hours, minutes, seconds, frame = [int(part) for part in parts]
+    try:
+        hours, minutes, seconds, frame = [int(part) for part in parts]
+    except ValueError:
+        return 0, False
     total = ((hours * 3600 + minutes * 60 + seconds) * nominal) + frame
     is_drop = sep == ";" and drop_frames > 0
     if is_drop:
@@ -790,6 +897,8 @@ def _run_workflow():
             raise CrewCutError("Load comments and select one first.")
         return state["comments"][index]
 
+    worker_signal = win.Find("workerSignal")
+
     def start_worker(work):
         if state["busy"]:
             return
@@ -802,7 +911,7 @@ def _run_workflow():
         def post_event(kind, value):
             events.put((kind, value))
             try:
-                ui.QueueEvent(win.Find("workerSignal"), "Clicked", {})
+                ui.QueueEvent(worker_signal, "Clicked", {})
             except Exception:
                 pass
 
@@ -815,6 +924,29 @@ def _run_workflow():
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def apply_storage(value):
+        user = value.get("user") or {}
+        workspace = value.get("workspace") or {}
+        ws_name = str(workspace.get("name") or "").strip()
+        ws_limit = workspace.get("storageLimitBytes")
+        user_limit = user.get("storageLimitBytes")
+        if isinstance(ws_limit, (int, float)) and not isinstance(ws_limit, bool) and ws_limit > 0:
+            storage_src = workspace
+        elif isinstance(user_limit, (int, float)) and not isinstance(user_limit, bool) and user_limit > 0:
+            storage_src = user
+        else:
+            storage_src = workspace if ws_limit is not None else user
+        used = max(0, int(storage_src.get("storageUsedBytes") or 0))
+        limit = max(0, int(storage_src.get("storageLimitBytes") or 0))
+        state["remainingBytes"] = max(0, limit - used) if limit > 0 else None
+        storage_prefix = "Workspace storage" if ws_name else "Storage"
+        if limit > 0:
+            win.Find("storage").Text = "%s: %s / %s (%s free)" % (
+                storage_prefix, _format_bytes(used), _format_bytes(limit), _format_bytes(max(0, limit - used))
+            )
+        else:
+            win.Find("storage").Text = "%s: %s used" % (storage_prefix, _format_bytes(used))
+
     def apply_context(value, append=False):
         user = value.get("user") or {}
         workspace = value.get("workspace") or {}
@@ -823,24 +955,7 @@ def _run_workflow():
         ws_name = str(workspace.get("name") or "").strip()
         ws_role = str(workspace.get("role") or "").strip()
         if not append or user or workspace:
-            ws_limit = workspace.get("storageLimitBytes")
-            user_limit = user.get("storageLimitBytes")
-            if isinstance(ws_limit, (int, float)) and not isinstance(ws_limit, bool) and ws_limit > 0:
-                storage_src = workspace
-            elif isinstance(user_limit, (int, float)) and not isinstance(user_limit, bool) and user_limit > 0:
-                storage_src = user
-            else:
-                storage_src = workspace if ws_limit is not None else user
-            used = max(0, int(storage_src.get("storageUsedBytes") or 0))
-            limit = max(0, int(storage_src.get("storageLimitBytes") or 0))
-            state["remainingBytes"] = max(0, limit - used) if limit > 0 else None
-            storage_prefix = "Workspace storage" if ws_name else "Storage"
-            if limit > 0:
-                win.Find("storage").Text = "%s: %s / %s (%s free)" % (
-                    storage_prefix, _format_bytes(used), _format_bytes(limit), _format_bytes(max(0, limit - used))
-                )
-            else:
-                win.Find("storage").Text = "%s: %s used" % (storage_prefix, _format_bytes(used))
+            apply_storage(value)
         if append:
             previous_id = current_cut_id()
             seen = {v.get("id") for v in state["cuts"]}
@@ -884,74 +999,86 @@ def _run_workflow():
             if kind == "status":
                 set_status(value)
                 continue
-            if kind == "error":
-                set_status(value)
-                set_busy(False)
+            if kind == "reply-sent":
+                win.Find("replyText").Text = ""
                 continue
-            if isinstance(value, dict):
-                vkind = value.get("kind")
-                if vkind == "context":
-                    apply_context(value, append=False)
-                    ws_name = str((value.get("workspace") or {}).get("name") or "").strip()
-                    set_status(("Linked to " + ws_name + ". Select a cut to load its comments.") if ws_name else "Workspace linked. Select a cut to load its comments.")
-                elif vkind == "more-cuts":
-                    apply_context(value, append=True)
-                    set_status("Loaded %d cuts." % len(state["cuts"]))
-                elif vkind == "comments":
-                    state["commentsVideoId"] = str(value.get("videoId") or "")
-                    state["comments"] = _group_comments(value.get("comments") or [])
-                    disarm_delete_comment()
-                    render_comments()
-                    set_status("Loaded %d comments." % len(state["comments"]))
-                elif vkind == "upload":
-                    review_url = value.get("reviewUrl") or ""
-                    set_status("Upload complete: " + review_url if review_url else "Upload complete.")
-                elif vkind == "review-link":
-                    url = _migrate_app_url(value.get("reviewUrl") or "")
-                    if url:
-                        if _open_http_url(url):
-                            set_status("Opened " + url)
-                        else:
-                            set_status("Could not open review link: invalid or blocked URL.")
-                elif vkind == "deleted-cut":
-                    deleted_id = value.get("videoId")
-                    previous_count = len(state["cuts"])
-                    previous_id = current_cut_id()
-                    state["cuts"] = [c for c in state["cuts"] if c.get("id") != deleted_id]
-                    removed = previous_count - len(state["cuts"])
-                    next_offset = state.get("nextOffset")
-                    if removed > 0 and isinstance(next_offset, int) and not isinstance(next_offset, bool) and next_offset > 0:
-                        state["nextOffset"] = max(0, next_offset - removed)
-                    if deleted_id and str(deleted_id) == str(state.get("commentsVideoId") or ""):
-                        state["comments"] = []
-                        state["commentsVideoId"] = ""
+            try:
+                if kind == "error":
+                    set_status(value)
+                    continue
+                if isinstance(value, dict):
+                    vkind = value.get("kind")
+                    if vkind == "context":
+                        apply_context(value, append=False)
+                        ws_name = str((value.get("workspace") or {}).get("name") or "").strip()
+                        set_status(("Linked to " + ws_name + ". Select a cut to load its comments.") if ws_name else "Workspace linked. Select a cut to load its comments.")
+                    elif vkind == "more-cuts":
+                        apply_context(value, append=True)
+                        set_status("Loaded %d cuts." % len(state["cuts"]))
+                    elif vkind == "comments":
+                        state["commentsVideoId"] = str(value.get("videoId") or "")
+                        state["comments"] = _group_comments(value.get("comments") or [])
                         disarm_delete_comment()
                         render_comments()
-                    render_cuts(previous_id)
-                    set_status("Cut deleted.")
-                elif vkind == "files":
-                    state["files"] = list(value.get("files") or [])
-                    combo = win.Find("files")
-                    combo.Clear()
-                    for item in state["files"]:
-                        combo.AddItem("%s (%s)" % (item.get("name") or "file", _format_bytes(item.get("size_bytes") or 0)))
-                    if state["files"]:
-                        combo.CurrentIndex = 0
-                    else:
-                        combo.CurrentIndex = -1
-                    set_status("Loaded %d project files." % len(state["files"]))
-                elif vkind == "open-file":
-                    url = value.get("downloadUrl") or ""
-                    if url:
-                        if _open_http_url(url):
-                            set_status("Opened project file download.")
+                        set_status("Loaded %d comments." % len(state["comments"]))
+                    elif vkind == "upload":
+                        if value.get("context"):
+                            apply_context(value["context"], append=False)
+                        review_url = value.get("reviewUrl") or ""
+                        set_status("Upload complete: " + review_url if review_url else "Upload complete.")
+                    elif vkind == "review-link":
+                        url = _migrate_app_url(value.get("reviewUrl") or "")
+                        if url:
+                            if _open_http_url(url):
+                                set_status("Opened " + url)
+                            else:
+                                set_status("Could not open review link: invalid or blocked URL.")
+                    elif vkind == "deleted-cut":
+                        deleted_id = value.get("videoId")
+                        previous_count = len(state["cuts"])
+                        previous_id = current_cut_id()
+                        state["cuts"] = [c for c in state["cuts"] if c.get("id") != deleted_id]
+                        removed = previous_count - len(state["cuts"])
+                        next_offset = state.get("nextOffset")
+                        if removed > 0 and isinstance(next_offset, int) and not isinstance(next_offset, bool) and next_offset > 0:
+                            state["nextOffset"] = max(0, next_offset - removed)
+                        if deleted_id and str(deleted_id) == str(state.get("commentsVideoId") or ""):
+                            state["comments"] = []
+                            state["commentsVideoId"] = ""
+                            disarm_delete_comment()
+                            render_comments()
+                        render_cuts(previous_id)
+                        if value.get("context"):
+                            apply_storage(value["context"])
+                        set_status("Cut deleted.")
+                    elif vkind == "files":
+                        state["files"] = list(value.get("files") or [])
+                        combo = win.Find("files")
+                        combo.Clear()
+                        for item in state["files"]:
+                            combo.AddItem("%s (%s)" % (item.get("name") or "file", _format_bytes(item.get("size_bytes") or 0)))
+                        if state["files"]:
+                            combo.CurrentIndex = 0
                         else:
-                            set_status("Could not open project file download: invalid or blocked URL.")
+                            combo.CurrentIndex = -1
+                        if value.get("context"):
+                            apply_storage(value["context"])
+                        set_status("Loaded %d project files." % len(state["files"]))
+                    elif vkind == "open-file":
+                        url = value.get("downloadUrl") or ""
+                        if url:
+                            if _open_http_url(url):
+                                set_status("Opened project file download.")
+                            else:
+                                set_status("Could not open project file download: invalid or blocked URL.")
+                    else:
+                        set_status(str(value.get("message") or value))
                 else:
-                    set_status(str(value.get("message") or value))
-            else:
-                set_status(str(value))
-            set_busy(False)
+                    set_status(str(value))
+            except Exception as exc:
+                set_status(str(exc))
+            finally:
+                set_busy(False)
 
     def fetch_context(api_key, offset=0):
         data = call_nle(api_key, {"action": "get-context", "limit": 50, "offset": offset})
@@ -1037,7 +1164,12 @@ def _run_workflow():
             result = call_video_delete(api_key, video_id)
             if isinstance(result, dict) and result.get("success") is False:
                 raise CrewCutError(result.get("message") or "You do not have permission to delete this cut, or it could not be deleted.")
-            return {"kind": "deleted-cut", "videoId": video_id}
+            payload = {"kind": "deleted-cut", "videoId": video_id}
+            try:
+                payload["context"] = fetch_context(api_key, 0)
+            except Exception:
+                pass
+            return payload
         start_worker(work)
 
     def dismiss_beta_notice(_event):
@@ -1090,11 +1222,11 @@ def _run_workflow():
         if not text:
             set_status("Type a reply first.")
             return
-        win.Find("replyText").Text = ""
         parent_id = comment.get("parentId") or comment.get("id")
 
-        def work(api_key, _post):
+        def work(api_key, post_event):
             call_nle(api_key, {"action": "reply-comment", "commentId": parent_id, "replyText": text})
+            post_event("reply-sent", None)
             return {
                 "kind": "comments",
                 "videoId": video_id,
@@ -1193,6 +1325,10 @@ def _run_workflow():
                 remaining_bytes=state["remainingBytes"],
             )
             result["kind"] = "upload"
+            try:
+                result["context"] = fetch_context(api_key, 0)
+            except Exception:
+                pass
             return result
         start_worker(work)
 
@@ -1231,10 +1367,15 @@ def _run_workflow():
 
         def work(api_key, _post):
             upload_project_file(api_key, project_id, path, folder_id, state["remainingBytes"])
-            return {
+            payload = {
                 "kind": "files",
                 "files": call_list_files(api_key, project_id, folder_id).get("files") or [],
             }
+            try:
+                payload["context"] = fetch_context(api_key, 0)
+            except Exception:
+                pass
+            return payload
         start_worker(work)
 
     def on_cut_changed(_event):

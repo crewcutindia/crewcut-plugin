@@ -47,8 +47,19 @@ test('api.js and cepBridge.js do not depend on globalThis (CSXS 9 / Chromium 61)
 });
 
 test('loader.js fails closed when sha256 is missing and reports EACCES clearly', async () => {
-  const loaderSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'loader.js'), 'utf8');
-  const makeSandbox = ({ remoteMeta, throwCode = null }) => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' });
+  const rawLoaderSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'loader.js'), 'utf8');
+  const pinnedLoaderSrc = rawLoaderSrc.replace(
+    "var OTA_PUBLIC_KEY_PEM = '';",
+    'var OTA_PUBLIC_KEY_PEM = ' + JSON.stringify(publicKeyPem) + ';'
+  );
+  const signMeta = (meta) => {
+    const h = meta.sha256 || {};
+    const payload = [meta.version || '', meta.minLoaderVersion || '', h['app.js'] || '', h['styles.css'] || ''].join('\n');
+    return Object.assign({}, meta, { signature: crypto.sign(null, Buffer.from(payload, 'utf8'), privateKey).toString('base64') });
+  };
+  const makeSandbox = ({ remoteMeta, throwCode = null, loaderSrc = pinnedLoaderSrc }) => {
     const files = new Map([
       ['/ext/client/version.json', JSON.stringify({ version: '1.0.5' })],
     ]);
@@ -70,6 +81,7 @@ test('loader.js fails closed when sha256 is missing and reports EACCES clearly',
     };
     const body = 'x'.repeat(600);
     const context = {
+      Buffer,
       setTimeout: () => 0,
       clearTimeout() {},
       fetch: async (url) => ({
@@ -93,14 +105,23 @@ test('loader.js fails closed when sha256 is missing and reports EACCES clearly',
     return { updater: context.CrewCutUpdater, files };
   };
 
-  const sMissing = makeSandbox({ remoteMeta: { version: '1.0.8' } });
+  // Unpinned default loader stays notify-only and never writes
+  const body = 'x'.repeat(600);
+  const sUnpinned = makeSandbox({
+    loaderSrc: rawLoaderSrc,
+    remoteMeta: { version: '1.0.8', sha256: { 'app.js': sha256(body), 'styles.css': sha256(body) } },
+  });
+  await sUnpinned.updater.checkAndApplyUpdates();
+  assert.equal(sUnpinned.updater.getStatus().state, 'available');
+  assert.equal(sUnpinned.files.has('/ext/client/app.js'), false);
+
+  const sMissing = makeSandbox({ remoteMeta: signMeta({ version: '1.0.8' }) });
   await sMissing.updater.checkAndApplyUpdates();
   assert.equal(sMissing.updater.getStatus().state, 'error');
   assert.equal(sMissing.files.has('/ext/client/app.js'), false);
 
-  const body = 'x'.repeat(600);
   const sReadOnly = makeSandbox({
-    remoteMeta: { version: '1.0.8', sha256: { 'app.js': sha256(body), 'styles.css': sha256(body) } },
+    remoteMeta: signMeta({ version: '1.0.8', sha256: { 'app.js': sha256(body), 'styles.css': sha256(body) } }),
     throwCode: 'EACCES',
   });
   await sReadOnly.updater.checkAndApplyUpdates();
@@ -1247,9 +1268,21 @@ test('Follow-up hardening: normalizeBaseUrl, computeQuotaStats, migrateAppUrl, a
   assert.equal(Api.migrateAppUrl('https://beta.crewcut.in/review/tok'), 'https://app.crewcut.in/review/tok');
 
   // loader.js: mid-loop rename failure rolls back already-renamed files and toast action is a <button type="button">
-  const loaderSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'loader.js'), 'utf8');
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' });
+  const loaderSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'loader.js'), 'utf8')
+    .replace("var OTA_PUBLIC_KEY_PEM = '';", 'var OTA_PUBLIC_KEY_PEM = ' + JSON.stringify(publicKeyPem) + ';');
   const appBody = 'a'.repeat(600);
   const cssBody = 'b'.repeat(600);
+  const signedUpdateMeta = {
+    version: '1.0.9',
+    sha256: { 'app.js': sha256(appBody), 'styles.css': sha256(cssBody) },
+    signature: crypto.sign(
+      null,
+      Buffer.from(['1.0.9', '', sha256(appBody), sha256(cssBody)].join('\n'), 'utf8'),
+      privateKey
+    ).toString('base64'),
+  };
   const files = new Map([
     ['/ext/client/version.json', JSON.stringify({ version: '1.0.8' })],
     ['/ext/client/app.js', 'OLD_APP'],
@@ -1268,14 +1301,12 @@ test('Follow-up hardening: normalizeBaseUrl, computeQuotaStats, migrateAppUrl, a
   };
   const makeCtx = (failOnRename) => {
     const ctx = {
+      Buffer,
       setTimeout: () => 0,
       clearTimeout() {},
       fetch: async (url) => ({
         ok: true,
-        json: async () => ({
-          version: '1.0.9',
-          sha256: { 'app.js': sha256(appBody), 'styles.css': sha256(cssBody) },
-        }),
+        json: async () => signedUpdateMeta,
         text: async () => (url.includes('/app.js') ? appBody : cssBody),
       }),
       document: {
@@ -1328,4 +1359,360 @@ test('Follow-up hardening: normalizeBaseUrl, computeQuotaStats, migrateAppUrl, a
   const reloadBtn = toasts[0].children.find((c) => c.tag === 'button');
   assert.ok(reloadBtn);
   assert.equal(reloadBtn.type, 'button');
+});
+
+test('Ponytail audit fixes: upload URL scheme, pickFileDialog URL decode, CSP, installers', async () => {
+  const { EventEmitter } = require('node:events');
+  const urlMod = require('node:url');
+  const formatSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'format.js'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'api.js'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(repoRoot, 'client', 'lib', 'cepBridge.js'), 'utf8');
+
+  const requestedUrls = [];
+  const statPaths = [];
+  const fakeWindow = {
+    __adobe_cep__: { getSystemPath: () => '/ext' },
+    cep: {
+      fs: {
+        showOpenDialog: () => ({ err: 0, data: ['file:///C:/Projects/Cut%20%231%3Fv2.prproj'] }),
+      },
+    },
+    cep_node: {
+      require: (mod) => {
+        if (mod === 'url') return urlMod;
+        if (mod === 'path') return path.win32;
+        if (mod === 'fs') {
+          return {
+            statSync: (p) => { statPaths.push(p); return { isFile: () => true, size: 128 }; },
+            createReadStream: () => {
+              const s = new EventEmitter();
+              s.pipe = () => s;
+              s.destroy = () => {};
+              return s;
+            },
+          };
+        }
+        if (mod === 'http' || mod === 'https') {
+          return {
+            request: (opts, cb) => {
+              requestedUrls.push(`${opts.protocol}//${opts.hostname}${opts.port ? ':' + opts.port : ''}${opts.path}`);
+              const req = new EventEmitter();
+              req.setTimeout = () => {};
+              req.destroy = () => {};
+              queueMicrotask(() => {
+                const res = new EventEmitter();
+                res.statusCode = 200;
+                cb(res);
+                res.emit('data', Buffer.from('{"success":true}'));
+                res.emit('end');
+              });
+              return req;
+            },
+          };
+        }
+        throw new Error('unexpected ' + mod);
+      },
+    },
+  };
+  const ctx = vm.createContext({
+    window: fakeWindow,
+    URL, Promise, AbortController, Buffer, setTimeout, clearTimeout,
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  });
+  vm.runInContext(formatSrc, ctx);
+  vm.runInContext(apiSrc, ctx);
+  vm.runInContext(bridgeSrc, ctx);
+
+  // Non-loopback http:// and file:// rejected before opening stream or sending API key
+  await assert.rejects(
+    () => ctx.CrewCutCep.uploadFileStream({ url: 'http://evil.example/upload', filePath: '/tmp/a', sizeBytes: 1, apiKey: 'cc_live_secret' }),
+    /protocol|https/i
+  );
+  await assert.rejects(
+    () => ctx.CrewCutCep.uploadFileStream({ url: 'file:///etc/passwd', filePath: '/tmp/a', sizeBytes: 1 }),
+    /protocol|https/i
+  );
+  assert.equal(requestedUrls.length, 0);
+
+  // Loopback http:// and https:// allowed
+  await ctx.CrewCutCep.uploadFileStream({ url: 'http://localhost:8080/up', filePath: '/tmp/a', sizeBytes: 1 });
+  await ctx.CrewCutCep.uploadFileStream({ url: 'http://127.0.0.1:8080/up', filePath: '/tmp/a', sizeBytes: 1 });
+  await ctx.CrewCutCep.uploadFileStream({ url: 'http://[::1]:8080/up', filePath: '/tmp/a', sizeBytes: 1 });
+  await ctx.CrewCutCep.uploadFileStream({ url: 'https://upload.crewcut.in/up', filePath: '/tmp/a', sizeBytes: 1 });
+  assert.equal(requestedUrls.length, 4);
+
+  // pickFileDialog passes url module so %23 / %3F / %20 decode cleanly
+  const picked = ctx.CrewCutCep.pickFileDialog('Pick');
+  assert.ok(picked);
+  assert.equal(statPaths[0], 'C:\\Projects\\Cut #1?v2.prproj');
+
+  // UNC file URL decodes via node url.fileURLToPath
+  assert.equal(
+    ctx.CrewCutCep.toFsPath('file://server/share/My%20Cut%20%232.prproj', urlMod),
+    process.platform === 'win32' ? '\\\\server\\share\\My Cut #2.prproj' : '//server/share/My Cut #2.prproj'
+  );
+
+  // CSP meta tag in index.html & installers omit .debug and check errors
+  const html = fs.readFileSync(path.join(repoRoot, 'client', 'index.html'), 'utf8');
+  assert.match(html, /http-equiv="Content-Security-Policy"/);
+  assert.match(html, /script-src 'self'/);
+
+  const installBat = fs.readFileSync(path.join(repoRoot, 'install.bat'), 'utf8');
+  assert.doesNotMatch(installBat, /\.debug/);
+  assert.match(installBat, /goto :fail/);
+  assert.match(installBat, /exit \/b 1/);
+
+  const installPs1 = fs.readFileSync(path.join(repoRoot, 'scripts', 'install-dev.ps1'), 'utf8');
+  assert.doesNotMatch(installPs1, /foreach \(\$rel in @\([^)]*'\.debug'/);
+});
+
+test('Ponytail audit fixes: PPRO string In/Out + independent bind tracking, AE marker merge', () => {
+  const commonSrc = fs.readFileSync(path.join(repoRoot, 'host', 'common.jsx'), 'utf8');
+  const pproSrc = fs.readFileSync(path.join(repoRoot, 'host', 'ppro.jsx'), 'utf8');
+  const aeftSrc = fs.readFileSync(path.join(repoRoot, 'host', 'aeft.jsx'), 'utf8');
+
+  // PPRO parses string getInPoint()/getOutPoint() and ignores unset -400000
+  const bindCounts = { onEncoderJobComplete: 0, onEncoderJobError: 0 };
+  let failErrorBind = true;
+  function FakeFile(p) { this.fsName = p; this.exists = true; this.length = 10; this.parent = { exists: true, create() {} }; }
+  const pproCtx = vm.createContext({
+    File: FakeFile,
+    app: {
+      version: '24.0',
+      encoder: {
+        ENCODE_IN_TO_OUT: 1, ENCODE_ENTIRE: 0, launchEncoder() {},
+        bind: (evt) => {
+          bindCounts[evt]++;
+          if (evt === 'onEncoderJobError' && failErrorBind) throw new Error('err bind fail');
+        },
+        encodeSequence: () => 'job-x',
+        startBatch() {},
+      },
+      project: {
+        name: 'Proj.prproj',
+        activeSequence: {
+          sequenceID: 's1', name: 'Seq Str', zeroPoint: '0', end: String(254016000000 * 60),
+          getInPoint: () => '4.5',
+          getOutPoint: () => '18.25',
+        },
+        sequences: {
+          numSequences: 2,
+          0: {
+            sequenceID: 's1', name: 'Seq Str', zeroPoint: '0', end: String(254016000000 * 60),
+            getInPoint: () => '4.5',
+            getOutPoint: () => '18.25',
+          },
+          1: {
+            sequenceID: 's2', name: 'Seq Unset', zeroPoint: '0', end: String(254016000000 * 60),
+            getInPointAsTime: () => ({ seconds: -400000 }),
+            getOutPointAsTime: () => ({ seconds: -400000 }),
+            getInPoint: () => '-400000',
+            getOutPoint: () => '-400000',
+          },
+        },
+      },
+    },
+  });
+  vm.runInContext(commonSrc, pproCtx);
+  vm.runInContext(pproSrc, pproCtx);
+  const pproInfo = JSON.parse(vm.runInContext('__ccOk(__ccPproGetContext())', pproCtx));
+  assert.equal(pproInfo.data.items[0].hasWorkRange, true);
+  assert.equal(pproInfo.data.items[0].rangeStartSeconds, 4.5);
+  assert.equal(pproInfo.data.items[0].rangeEndSeconds, 18.25);
+  assert.equal(pproInfo.data.items[1].hasWorkRange, false);
+
+  // Calling startRender twice when error bind fails once must NOT double-bind onEncoderJobComplete
+  vm.runInContext('__ccPproStartRender("C:/tmp/a.mp4", false, "", "C:/p.epr")', pproCtx);
+  failErrorBind = false;
+  vm.runInContext('__ccPproStartRender("C:/tmp/b.mp4", false, "", "C:/p.epr")', pproCtx);
+  assert.equal(bindCounts.onEncoderJobComplete, 1);
+  assert.equal(bindCounts.onEncoderJobError, 2);
+
+  // AE merges comments sharing a timestamp (< 0.001s) without overwriting or duplicating [cc:<id>]
+  assert.doesNotMatch(aeftSrc, /_CC_Markers/);
+  const keys = [];
+  function CompItem() {}
+  function MarkerValue(c) { this.comment = c; this.chapter = ''; }
+  const comp = Object.assign(new CompItem(), {
+    id: 1, name: 'C', duration: 20, frameRate: 24,
+    markerProperty: {
+      get numKeys() { return keys.length; },
+      nearestKeyIndex(t) {
+        let best = 1;
+        let bestDiff = Infinity;
+        for (let i = 0; i < keys.length; i++) {
+          const d = Math.abs(keys[i].time - t);
+          if (d < bestDiff) { bestDiff = d; best = i + 1; }
+        }
+        return best;
+      },
+      keyTime: (idx) => keys[idx - 1].time,
+      keyValue: (idx) => keys[idx - 1].value,
+      setValueAtTime(t, mv) {
+        const idx = keys.findIndex((k) => Math.abs(k.time - t) < 0.0001);
+        if (idx >= 0) keys[idx] = { time: t, value: mv };
+        else keys.push({ time: t, value: mv });
+      },
+    },
+  });
+  const aeftCtx = vm.createContext({
+    CompItem, MarkerValue,
+    app: { beginUndoGroup() {}, endUndoGroup() {}, project: { activeItem: comp } },
+  });
+  vm.runInContext(commonSrc, aeftCtx);
+  vm.runInContext(aeftSrc, aeftCtx);
+  const res = JSON.parse(vm.runInContext(
+    '__ccOk(__ccAeftSyncMarkers([' +
+      '{ id: "m1", timecodeSeconds: 5.0, author: "Ava", text: "First note" },' +
+      '{ id: "m2", timecodeSeconds: 5.0004, author: "Ben", text: "Second note" },' +
+      '{ id: "m2", timecodeSeconds: 5.0004, author: "Ben", text: "Duplicate" }' +
+    ']))',
+    aeftCtx
+  ));
+  assert.equal(keys.length, 1);
+  assert.match(keys[0].value.comment, /First note\n\[cc:m1\]/);
+  assert.match(keys[0].value.comment, /Second note\n\[cc:m2\]/);
+  assert.equal((keys[0].value.comment.match(/\[cc:m2\]/g) || []).length, 1);
+  assert.equal(res.data.added, 2);
+  assert.equal(res.data.skipped, 1);
+});
+
+test('Ponytail audit fixes: voiceNoteUrl scheme check, unlink cancels upload & blocks post-unlink state, PPRO timeouts, 0-byte file, busy checkboxes', async () => {
+  // 1. voiceNoteUrl rejects non-https (non-loopback) schemes before new Audio()
+  const audioCreated = [];
+  const hVoice = createAppHarness({
+    hook: `
+      root.__test = {
+        render: renderComments,
+        safe: safeAvatarUrl,
+      };
+    `,
+  });
+  hVoice.ctx.Audio = function (u) {
+    audioCreated.push(u);
+    this.paused = true;
+    this.addEventListener = () => {};
+    this.play = async () => {};
+    this.pause = () => {};
+  };
+  hVoice.ctx.__test.render([
+    { id: 'c1', text: 'bad js', timecodeSeconds: 1, voiceNoteUrl: 'javascript:alert(1)' },
+    { id: 'c2', text: 'bad http', timecodeSeconds: 2, voiceNoteUrl: 'http://evil.example/voice.mp3' },
+    { id: 'c3', text: 'ok https', timecodeSeconds: 3, voiceNoteUrl: 'https://cdn.crewcut.in/voice.mp3' },
+  ]);
+  assert.equal(hVoice.ctx.__test.safe('http://127.0.0.1:4000/a.mp3'), 'http://127.0.0.1:4000/a.mp3');
+  assert.equal(hVoice.ctx.__test.safe('http://evil.example/a.mp3'), '');
+  // Only c3 should render a voice player button
+  const playButtons = [];
+  const walk = (n) => {
+    if (!n) return;
+    if (n.className === 'voice-play-btn') playButtons.push(n);
+    for (const c of n.children || []) walk(c);
+  };
+  walk(hVoice.el('comments-list'));
+  assert.equal(playButtons.length, 1);
+  await playButtons[0].trigger('click');
+  assert.deepEqual(audioCreated, ['https://cdn.crewcut.in/voice.mp3']);
+
+  // 2. handleUnlink cancels activeTransfer, bumps sessionSeq, and stops stale startUploadFlow / connectAndLoadContext
+  let tusCancelled = false;
+  let resolveTus;
+  let resolveConnect;
+  const savedConfigs = [];
+  const hUnlink = createAppHarness({
+    apiClient: {
+      getContext: () => new Promise((r) => { resolveConnect = r; }),
+      getComments: async () => ({ comments: [] }),
+    },
+    cep: {
+      saveConfig: (c) => { savedConfigs.push(c); return c; },
+      getTempRenderPath: () => '/tmp/u.mp4',
+      startHostRender: async () => ({ ok: true, data: { status: 'complete', outputPath: '/tmp/u.mp4' } }),
+      statFile: () => ({ name: 'u.mp4', sizeBytes: 100 }),
+    },
+    uploader: {
+      startSignedTusUpload: () => ({
+        cancel: async () => { tusCancelled = true; },
+        isPaused: () => false,
+        promise: new Promise((r) => { resolveTus = r; }),
+      }),
+    },
+    hook: `
+      currentHost = { inCep: true, hasProject: true, host: 'AEFT', activeItem: { id: 'c1', name: 'Comp', durationSeconds: 5, hasWorkRange: true } };
+      hostItems = [currentHost.activeItem];
+      selectedHostItemId = 'c1';
+      root.__test = {
+        start: startUploadFlow,
+        connect: connectAndLoadContext,
+        updateReady: updateUploadReadyState,
+        setBusy: function (b) { activeTransfer = b ? { cancelled: false } : null; updateUploadReadyState(); },
+        getLastResult: function () { return lastUploadResult; },
+      };
+    `,
+  });
+
+  // updateUploadReadyState disables uploadAllowDownload & uploadWorkArea while busy
+  hUnlink.ctx.__test.setBusy(true);
+  assert.equal(hUnlink.el('upload-allow-download').disabled, true);
+  assert.equal(hUnlink.el('upload-work-area').disabled, true);
+  hUnlink.ctx.__test.setBusy(false);
+  assert.equal(hUnlink.el('upload-allow-download').disabled, false);
+  assert.equal(hUnlink.el('upload-work-area').disabled, false);
+
+  const uploadPromise = hUnlink.ctx.__test.start();
+  await new Promise((r) => setImmediate(r));
+  await hUnlink.el('btn-unlink').trigger('click');
+  assert.equal(tusCancelled, true);
+  resolveTus({ videoId: 'v-stale', title: 'Stale', reviewUrl: 'https://app.crewcut.in/r/stale' });
+  await uploadPromise;
+  assert.equal(hUnlink.ctx.__test.getLastResult(), null);
+  assert.equal(hUnlink.el('upload-result-card').hidden, true);
+
+  const connectPromise = hUnlink.ctx.__test.connect({ apiKey: 'cc_live_stale', appOrigin: 'https://app.crewcut.in' });
+  const savesBefore = savedConfigs.length;
+  await hUnlink.el('btn-unlink').trigger('click');
+  resolveConnect({ user: { email: 'stale@crewcut.in' }, folders: [], recentVideos: [] });
+  await connectPromise;
+  // Unlink saved apiKey:'', stale connect must NOT save cc_live_stale afterward
+  assert.equal(savedConfigs.length, savesBefore + 1);
+  assert.equal(savedConfigs[savedConfigs.length - 1].apiKey, '');
+
+  // 3. PPRO render polling times out when output file is missing
+  let fakeNow = 0;
+  const origNow = Date.now;
+  const makeDate = function (...args) { return new origNow(...args); };
+  const hPproTimeout = createAppHarness({
+    setTimeoutImpl: (fn) => { fakeNow += 1000; fn(); return 0; },
+    cep: {
+      getTempRenderPath: () => '/tmp/ppro.mp4',
+      findH264PresetAsync: async () => 'C:/p.epr',
+      startHostRender: async () => ({ ok: true, data: { jobId: 'j1', status: 'rendering', outputPath: '/tmp/ppro.mp4' } }),
+      statFileAsync: async () => ({ exists: false, sizeBytes: 0 }),
+      getHostRenderStatus: async () => ({ ok: true, data: { status: 'rendering', fileSize: 0 } }),
+    },
+    hook: `
+      currentHost = { inCep: true, hasProject: true, host: 'PPRO' };
+      root.__test = { render: renderFromHost };
+    `,
+  });
+  hPproTimeout.ctx.Date = Object.assign(makeDate, { now: () => fakeNow });
+  await assert.rejects(() => hPproTimeout.ctx.__test.render('Cut', false, 's1', 'Seq'), /timed out/i);
+
+  // 4. 0-byte companion project file rejected before calling signProjectFileUpload
+  let signCalled = false;
+  const hZero = createAppHarness({
+    apiClient: {
+      signProjectFileUpload: async () => { signCalled = true; return {}; },
+    },
+    cep: {
+      pickFileDialog: () => ({ path: '/tmp/empty.prproj', name: 'empty.prproj', sizeBytes: 0 }),
+    },
+    hook: `
+      foldersList = [{ id: 'p1', name: 'Proj' }];
+      el.uploadFolderSelect.value = 'p1';
+    `,
+  });
+  await hZero.el('btn-upload-project-file').trigger('click');
+  assert.equal(signCalled, false);
+  assert.match(hZero.el('project-files-error').textContent, /empty/i);
 });

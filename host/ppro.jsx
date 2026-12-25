@@ -43,9 +43,34 @@ function __ccPproSerializeSequence(seq) {
   } catch (ePos) {}
 
   try {
-    var inPt = seq.getInPoint();
-    var outPt = seq.getOutPoint();
-    if (typeof inPt === "number" && typeof outPt === "number" && inPt >= 0 && outPt > inPt && outPt <= durationS + 1) {
+    var inPt = null;
+    var outPt = null;
+    if (typeof seq.getInPointAsTime === "function" && typeof seq.getOutPointAsTime === "function") {
+      var inTime = seq.getInPointAsTime();
+      var outTime = seq.getOutPointAsTime();
+      if (inTime && typeof inTime.seconds === "number") {
+        inPt = inTime.seconds;
+      }
+      if (outTime && typeof outTime.seconds === "number") {
+        outPt = outTime.seconds;
+      }
+    }
+    if (inPt === null || outPt === null) {
+      var rawIn = seq.getInPoint();
+      var rawOut = seq.getOutPoint();
+      if (rawIn !== null && typeof rawIn !== "undefined" && typeof rawIn !== "boolean" && String(rawIn).replace(/^\s+|\s+$/g, "") !== "") {
+        inPt = Number(rawIn);
+      }
+      if (rawOut !== null && typeof rawOut !== "undefined" && typeof rawOut !== "boolean" && String(rawOut).replace(/^\s+|\s+$/g, "") !== "") {
+        outPt = Number(rawOut);
+      }
+    }
+    if (
+      inPt !== null && outPt !== null &&
+      typeof inPt === "number" && typeof outPt === "number" &&
+      isFinite(inPt) && isFinite(outPt) &&
+      inPt >= 0 && outPt > inPt && outPt <= durationS + 1
+    ) {
       hasInOut = true;
       inS = inPt;
       outS = outPt;
@@ -155,6 +180,8 @@ function __ccPproGetContext() {
 
 var __ccPproJobs = __ccPproJobs || {};
 var __ccPproJobOrder = __ccPproJobOrder || [];
+var __ccPproCompleteBound = __ccPproCompleteBound || false;
+var __ccPproErrorBound = __ccPproErrorBound || false;
 var __ccPproEncoderBound = __ccPproEncoderBound || false;
 
 function __ccPproNormalizePath(p) {
@@ -172,51 +199,52 @@ function __ccPproBindEncoderEvents() {
     return;
   }
 
-  var completeBound = false;
-  var errorBound = false;
+  if (!__ccPproCompleteBound) {
+    try {
+      app.encoder.bind("onEncoderJobComplete", function (jobID, outputFilePath) {
+        var key = String(jobID || "");
+        var normOut = __ccPproNormalizePath(outputFilePath);
+        var i;
+        var jKey;
+        var job;
 
-  try {
-    app.encoder.bind("onEncoderJobComplete", function (jobID, outputFilePath) {
-      var key = String(jobID || "");
-      var normOut = __ccPproNormalizePath(outputFilePath);
-      var i;
-      var jKey;
-      var job;
-
-      if (__ccPproJobs[key]) {
-        __ccPproJobs[key].status = "complete";
-        if (outputFilePath) {
-          __ccPproJobs[key].outputPath = String(outputFilePath);
+        if (__ccPproJobs[key]) {
+          __ccPproJobs[key].status = "complete";
+          if (outputFilePath) {
+            __ccPproJobs[key].outputPath = String(outputFilePath);
+          }
+          return;
         }
-        return;
-      }
 
-      if (normOut) {
-        for (i = 0; i < __ccPproJobOrder.length; i++) {
-          jKey = __ccPproJobOrder[i];
-          job = __ccPproJobs[jKey];
-          if (job && job.status === "rendering" && __ccPproNormalizePath(job.outputPath) === normOut) {
-            job.status = "complete";
-            return;
+        if (normOut) {
+          for (i = 0; i < __ccPproJobOrder.length; i++) {
+            jKey = __ccPproJobOrder[i];
+            job = __ccPproJobs[jKey];
+            if (job && job.status === "rendering" && __ccPproNormalizePath(job.outputPath) === normOut) {
+              job.status = "complete";
+              return;
+            }
           }
         }
-      }
-    });
-    completeBound = true;
-  } catch (eBind1) {}
+      });
+      __ccPproCompleteBound = true;
+    } catch (eBind1) {}
+  }
 
-  try {
-    app.encoder.bind("onEncoderJobError", function (jobID, errorMessage) {
-      var key = String(jobID || "");
-      if (__ccPproJobs[key] && __ccPproJobs[key].status !== "cancelled") {
-        __ccPproJobs[key].status = "error";
-        __ccPproJobs[key].error = String(errorMessage || "Adobe Media Encoder failed.");
-      }
-    });
-    errorBound = true;
-  } catch (eBind2) {}
+  if (!__ccPproErrorBound) {
+    try {
+      app.encoder.bind("onEncoderJobError", function (jobID, errorMessage) {
+        var key = String(jobID || "");
+        if (__ccPproJobs[key] && __ccPproJobs[key].status !== "cancelled") {
+          __ccPproJobs[key].status = "error";
+          __ccPproJobs[key].error = String(errorMessage || "Adobe Media Encoder failed.");
+        }
+      });
+      __ccPproErrorBound = true;
+    } catch (eBind2) {}
+  }
 
-  __ccPproEncoderBound = completeBound && errorBound;
+  __ccPproEncoderBound = __ccPproCompleteBound && __ccPproErrorBound;
 }
 
 function __ccPproStartRender(outputPath, workAreaOnly, targetId, presetPathArg) {

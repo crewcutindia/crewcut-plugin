@@ -68,6 +68,7 @@
       var fetchInit = {
         method: o.method || 'POST',
         headers: headers,
+        redirect: 'error',
         signal: controller ? controller.signal : undefined,
       };
       if (fetchInit.method !== 'GET') {

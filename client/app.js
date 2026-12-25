@@ -21,15 +21,25 @@
 
   // Existing OTA installations only receive app.js and styles.css, not lib updates.
   function migrateAppUrl(value) {
-    if (typeof value !== 'string') return value;
+    if (Api && typeof Api.migrateAppUrl === 'function') {
+      return Api.migrateAppUrl(value);
+    }
+    if (typeof value !== 'string') return '';
+    var trimmed = value.trim();
+    if (!trimmed) return '';
     try {
-      var url = new URL(value);
+      var url = new URL(trimmed);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        return '';
+      }
       if (url.origin === 'https://beta.crewcut.in') {
         url.hostname = 'app.crewcut.in';
         return url.href;
       }
-    } catch (_) {}
-    return value;
+      return value;
+    } catch (_) {
+      return '';
+    }
   }
 
   function appOrigin(value) {
@@ -156,6 +166,7 @@
   var lastSyncedContextKey = '';
   var commentsRequestSeq = 0;
   var projectFilesRequestSeq = 0;
+  var sessionSeq = 0;
   var lastUploadResult = null;
   var activeTransfer = null;
   var currentActiveAudio = null;
@@ -189,7 +200,18 @@
   function safeAvatarUrl(raw) {
     if (typeof raw !== 'string') return '';
     var trimmed = raw.trim();
-    return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+    if (!trimmed) return '';
+    try {
+      var parsed = new URL(trimmed);
+      var host = String(parsed.hostname || '').toLowerCase();
+      if (parsed.protocol === 'https:') return parsed.href;
+      if (parsed.protocol === 'http:' && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1')) {
+        return parsed.href;
+      }
+      return '';
+    } catch (_) {
+      return '';
+    }
   }
 
   function createVerifiedBadgeElement() {
@@ -730,7 +752,7 @@
       });
     }
 
-    var voiceUrl = comment.voiceNoteUrl || comment.voice_note_url;
+    var voiceUrl = safeAvatarUrl(comment.voiceNoteUrl || comment.voice_note_url);
     var voiceCard = null;
     if (voiceUrl) {
       voiceCard = document.createElement('div');
@@ -1024,6 +1046,8 @@
     el.uploadTitleInput.disabled = busy;
     el.uploadFolderSelect.disabled = busy;
     el.uploadInstantPlayback.disabled = busy;
+    if (el.uploadAllowDownload) el.uploadAllowDownload.disabled = busy;
+    el.uploadWorkArea.disabled = busy || !selectedItem || !selectedItem.hasWorkRange;
     el.btnStartUpload.disabled = busy || !hostReady;
   }
 
@@ -1305,42 +1329,38 @@
           sawOutputFile = true;
           missingPolls = 0;
           el.uploadProgressMeta.textContent = 'Encoding · ' + Format.formatBytes(asyncInfo.sizeBytes) + ' written';
-          if (state.renderMode === 'ame') {
-            if (asyncInfo.sizeBytes === lastSize) {
-              stableCount++;
-              stalledPolls++;
-              if (stableCount >= 10) {
-                var unlocked = typeof Cep.isFileUnlockedAsync !== 'function' || await Cep.isFileUnlockedAsync(state.tempPath);
-                if (unlocked) {
-                  return state.tempPath;
-                }
-                unlockWaitPolls++;
-                if (unlockWaitPolls >= AME_UNLOCK_MAX_POLLS || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS)) {
-                  state.ameStopUnsupported = true;
-                  throw new Error('Adobe Media Encoder output file stayed locked or read-only. Check Adobe Media Encoder, then try again.');
-                }
+          if (asyncInfo.sizeBytes === lastSize) {
+            stableCount++;
+            stalledPolls++;
+            if (state.renderMode === 'ame' && stableCount >= 10) {
+              var unlocked = typeof Cep.isFileUnlockedAsync !== 'function' || await Cep.isFileUnlockedAsync(state.tempPath);
+              if (unlocked) {
+                return state.tempPath;
               }
-            } else {
-              lastSize = asyncInfo.sizeBytes;
-              stableCount = 1;
-              stalledPolls = 0;
-              unlockWaitPolls = 0;
-              lastProgressAt = Date.now();
-            }
-          }
-        } else if (state.renderMode === 'ame') {
-          if (!sawOutputFile) {
-            missingPolls++;
-            if (missingPolls >= AME_MISSING_MAX_POLLS || (Date.now() - ameStartTime >= AME_MISSING_TIMEOUT_MS)) {
-              state.ameStopUnsupported = true;
-              throw new Error('Timed out waiting for Adobe Media Encoder to create the output file. Check whether the job failed or was cancelled in Adobe Media Encoder.');
+              unlockWaitPolls++;
+              if (unlockWaitPolls >= AME_UNLOCK_MAX_POLLS || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS)) {
+                state.ameStopUnsupported = true;
+                throw new Error('Adobe Media Encoder output file stayed locked or read-only. Check Adobe Media Encoder, then try again.');
+              }
             }
           } else {
-            stalledPolls++;
-            if (stalledPolls >= 15 || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS)) {
-              state.ameStopUnsupported = true;
-              throw new Error('Adobe Media Encoder output file disappeared before export finished. Check Adobe Media Encoder and try again.');
-            }
+            lastSize = asyncInfo.sizeBytes;
+            stableCount = 1;
+            stalledPolls = 0;
+            unlockWaitPolls = 0;
+            lastProgressAt = Date.now();
+          }
+        } else if (!sawOutputFile) {
+          missingPolls++;
+          if (missingPolls >= AME_MISSING_MAX_POLLS || (Date.now() - ameStartTime >= AME_MISSING_TIMEOUT_MS)) {
+            state.ameStopUnsupported = true;
+            throw new Error('Timed out waiting for Adobe Media Encoder to create the output file. Check whether the job failed or was cancelled in Adobe Media Encoder.');
+          }
+        } else {
+          stalledPolls++;
+          if (stalledPolls >= 15 || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS)) {
+            state.ameStopUnsupported = true;
+            throw new Error('Adobe Media Encoder output file disappeared before export finished. Check Adobe Media Encoder and try again.');
           }
         }
       } else if (state.renderMode === 'ame') {
@@ -1351,11 +1371,12 @@
         }
       }
 
+      if (sawOutputFile && (stalledPolls >= AME_STALL_MAX_POLLS || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS))) {
+        state.ameStopUnsupported = true;
+        throw new Error('Adobe Media Encoder export stalled before finishing. Check Adobe Media Encoder and try again.');
+      }
+
       if (state.renderMode === 'ame') {
-        if (sawOutputFile && (stalledPolls >= AME_STALL_MAX_POLLS || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS))) {
-          state.ameStopUnsupported = true;
-          throw new Error('Adobe Media Encoder export stalled before finishing. Check Adobe Media Encoder and try again.');
-        }
         continue;
       }
 
@@ -1370,7 +1391,14 @@
       if (st.status === 'complete') {
         if (typeof Cep.isFileUnlockedAsync === 'function') {
           var ready = await Cep.isFileUnlockedAsync(state.tempPath);
-          if (!ready) continue;
+          if (!ready) {
+            unlockWaitPolls++;
+            if (unlockWaitPolls >= AME_UNLOCK_MAX_POLLS || (Date.now() - lastProgressAt >= AME_STALL_TIMEOUT_MS)) {
+              state.ameStopUnsupported = true;
+              throw new Error('Adobe Media Encoder output file stayed locked or read-only. Check Adobe Media Encoder, then try again.');
+            }
+            continue;
+          }
         }
         return state.tempPath;
       }
@@ -1381,7 +1409,20 @@
         throw new Error(st.error || 'Adobe Media Encoder reported an export error.');
       }
       if (st.fileSize > 0) {
+        sawOutputFile = true;
+        missingPolls = 0;
+        if (st.fileSize !== lastSize) {
+          lastSize = st.fileSize;
+          stalledPolls = 0;
+          lastProgressAt = Date.now();
+        }
         el.uploadProgressMeta.textContent = 'Encoding · ' + Format.formatBytes(st.fileSize) + ' written';
+      } else if (typeof Cep.statFileAsync !== 'function' && !sawOutputFile) {
+        missingPolls++;
+        if (missingPolls >= AME_MISSING_MAX_POLLS || (Date.now() - ameStartTime >= AME_MISSING_TIMEOUT_MS)) {
+          state.ameStopUnsupported = true;
+          throw new Error('Timed out waiting for Adobe Media Encoder output file. Check Adobe Media Encoder and try again.');
+        }
       }
     }
 
@@ -1404,6 +1445,8 @@
     var folderId = el.uploadFolderSelect.value || null;
     var client = makeClient();
     var renderedTempPath = null;
+    var mySessionSeq = sessionSeq;
+    var myTransfer = null;
 
     try {
       var workAreaOnly = Boolean(el.uploadWorkArea.checked && item.hasWorkRange);
@@ -1413,10 +1456,11 @@
         : Number(item.durationSeconds || 0);
 
       renderedTempPath = await renderFromHost(hostTitle, workAreaOnly, item.id, item.name);
-      if (activeTransfer && activeTransfer.cancelled) {
+      myTransfer = activeTransfer;
+      if (mySessionSeq !== sessionSeq || (myTransfer && myTransfer.cancelled)) {
         await cleanupTempRenderIfSafe(
           renderedTempPath,
-          Boolean(activeTransfer.ameStopUnsupported || activeTransfer.renderMode === 'ame')
+          Boolean(myTransfer && (myTransfer.ameStopUnsupported || myTransfer.renderMode === 'ame'))
         );
         return;
       }
@@ -1453,6 +1497,7 @@
         originalMetadata: originalMetadata,
         remainingBytes: quotaRemainingBytes,
         onPhase: function (phase, info) {
+          if (mySessionSeq !== sessionSeq) return;
           var meta = info && info.sizeBytes ? Format.formatBytes(info.sizeBytes) : el.uploadProgressMeta.textContent;
           if (phase === 'signing') {
             showProgressUI('Signing upload...', null, meta, false, false);
@@ -1467,6 +1512,7 @@
           }
         },
         onProgress: function (prog) {
+          if (mySessionSeq !== sessionSeq) return;
           showProgressUI(
             'Uploading to CrewCut...',
             prog.percent,
@@ -1477,11 +1523,14 @@
         },
       });
 
-      if (activeTransfer) {
+      if (activeTransfer && mySessionSeq === sessionSeq) {
         activeTransfer.tusHandle = tusHandle;
       }
 
       var result = await tusHandle.promise;
+      if (mySessionSeq !== sessionSeq) {
+        return;
+      }
       result.reviewUrl = migrateAppUrl(result.reviewUrl);
       lastUploadResult = result;
       hideProgressUI();
@@ -1506,6 +1555,7 @@
 
       try {
         var freshCtx = await client.getContext();
+        if (mySessionSeq !== sessionSeq) return;
         hasMoreVideos = Boolean(freshCtx.hasMoreVideos);
         nextVideosOffset = typeof freshCtx.nextOffset === 'number' ? freshCtx.nextOffset : null;
         renderStorage(selectStorageSource(freshCtx));
@@ -1514,20 +1564,24 @@
         refreshEncodingProgress();
       } catch (_) {}
     } catch (err) {
-      hideProgressUI();
-      var isAmeProtected = Boolean(activeTransfer && (activeTransfer.ameStopUnsupported || activeTransfer.renderMode === 'ame'));
-      var tempToDelete = renderedTempPath || (activeTransfer && activeTransfer.tempPath);
+      var transferRef = myTransfer || activeTransfer;
+      var isAmeProtected = Boolean(transferRef && (transferRef.ameStopUnsupported || transferRef.renderMode === 'ame'));
+      var tempToDelete = renderedTempPath || (transferRef && transferRef.tempPath);
       if (tempToDelete) {
         await cleanupTempRenderIfSafe(tempToDelete, isAmeProtected);
       }
+      if (mySessionSeq !== sessionSeq) return;
+      hideProgressUI();
       if (!err || err.code !== 'CANCELLED') {
         setUploadError((err && err.message) || 'Upload failed.');
       } else if (!isAmeProtected) {
         announce('Upload cancelled.');
       }
     } finally {
-      activeTransfer = null;
-      updateUploadReadyState();
+      if (mySessionSeq === sessionSeq) {
+        activeTransfer = null;
+        updateUploadReadyState();
+      }
     }
   }
 
@@ -1548,6 +1602,7 @@
   }
 
   async function connectAndLoadContext(candidateConfig) {
+    var mySessionSeq = sessionSeq;
     candidateConfig.appOrigin = appOrigin(candidateConfig.appOrigin);
     var client = Api.createApiClient({
       apiBaseUrl: candidateConfig.apiBaseUrl,
@@ -1555,6 +1610,7 @@
     });
 
     var data = await client.getContext();
+    if (mySessionSeq !== sessionSeq) return;
     config = Cep.saveConfig(candidateConfig);
     hasMoreVideos = Boolean(data.hasMoreVideos);
     nextVideosOffset = typeof data.nextOffset === 'number' ? data.nextOffset : null;
@@ -1570,8 +1626,10 @@
     renderCutSelector(data.recentVideos);
     showView('workspace');
     await refreshHostInfo();
+    if (mySessionSeq !== sessionSeq) return;
     if (selectedCutId) {
       await loadCommentsForSelectedCut();
+      if (mySessionSeq !== sessionSeq) return;
     }
     refreshEncodingProgress();
   }
@@ -1687,8 +1745,20 @@
     });
 
     function handleUnlink() {
+      sessionSeq++;
       commentsRequestSeq++;
       projectFilesRequestSeq++;
+      if (activeTransfer) {
+        var transferToCancel = activeTransfer;
+        transferToCancel.cancelled = true;
+        if (transferToCancel.tusHandle && typeof transferToCancel.tusHandle.cancel === 'function') {
+          Promise.resolve(transferToCancel.tusHandle.cancel()).catch(function () {});
+        } else if (transferToCancel.renderJobId && transferToCancel.renderMode !== 'ame' && typeof Cep.cancelHostRender === 'function') {
+          Promise.resolve(Cep.cancelHostRender(transferToCancel.renderJobId)).catch(function () {});
+        }
+        activeTransfer = null;
+        hideProgressUI();
+      }
       stopActiveAudio();
       config = Cep.saveConfig(Object.assign({}, config, { apiKey: '' }));
       recentVideos = [];
@@ -1938,6 +2008,10 @@
         }
         var picked = Cep.pickFileDialog && Cep.pickFileDialog('Select companion project file');
         if (!picked) return;
+        if (!Number.isFinite(Number(picked.sizeBytes)) || Number(picked.sizeBytes) <= 0) {
+          setProjectFilesError('The selected file is empty.');
+          return;
+        }
         if (Number.isFinite(quotaRemainingBytes) && picked.sizeBytes > quotaRemainingBytes) {
           setProjectFilesError('File exceeds remaining storage quota.');
           return;
@@ -2162,7 +2236,7 @@
   function initClickSparks() {
     document.addEventListener('click', function (e) {
       if (root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      var btn = e.target && e.target.closest('button, .btn, .timecode-btn, .tab-btn');
+      var btn = e.target && typeof e.target.closest === 'function' && e.target.closest('button, .btn, .timecode-btn, .tab-btn');
       if (!btn || btn.disabled) return;
 
       var box = document.createElement('div');
