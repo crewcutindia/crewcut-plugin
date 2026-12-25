@@ -633,7 +633,7 @@ def _run_workflow():
             ]),
             ui.VGroup({"ID": "betaNotice", "Hidden": state["betaNoticeSeen"], "Spacing": 4}, [
                 ui.Label({"Text": "CrewCut is in beta", "Weight": 0.2}),
-                ui.Label({"Text": "The DaVinci Resolve integration is in beta. We're still building it, so some parts may change over time. Use Settings -> Give feedback to tell us what you need.", "WordWrap": True}),
+                ui.Label({"Text": "The DaVinci Resolve plugin is in beta. You may run into bugs or rough edges while we improve it. Use Settings -> Give feedback to report issues.", "WordWrap": True}),
                 ui.Button({"ID": "dismissBetaNotice", "Text": "Continue"}),
             ]),
             ui.VGroup({"ID": "settingsPanel", "Hidden": True, "Spacing": 4}, [

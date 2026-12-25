@@ -2266,7 +2266,7 @@
       var betaCopy = document.createElement('p');
       betaCopy.id = 'beta-notice-copy';
       betaCopy.className = 'muted-copy beta-notice-copy';
-      betaCopy.textContent = 'The Adobe Premiere Pro and After Effects plugin is in beta. We’re still building it, so some parts may be incomplete or change over time. Use Settings → Give feedback to tell us what you need.';
+      betaCopy.textContent = 'The Adobe Premiere Pro and After Effects plugin is in beta. You may run into bugs or rough edges while we improve it. Use Settings → Give feedback to report issues.';
       var betaForm = document.createElement('form');
       betaForm.method = 'dialog';
       betaForm.className = 'beta-notice-actions';

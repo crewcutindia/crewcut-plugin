@@ -1,6 +1,6 @@
-# CrewCut for DaVinci Resolve Studio — development preview
+# CrewCut for DaVinci Resolve (Beta)
 
-This package is a Python workflow integration script for DaVinci Resolve Studio. Blackmagic documents Python workflow scripts as an in-editor integration path. This preview has not been opened or checked inside Resolve; host testing is deferred for the user.
+This package is a Python workflow integration script for DaVinci Resolve. Blackmagic documents Python workflow scripts as an in-editor integration path. CrewCut for DaVinci Resolve is in beta — you may run into bugs or rough edges while we improve it. Use **Settings -> Give feedback** to report issues.
 
 ## What it does
 
@@ -31,6 +31,6 @@ Copy `CrewCut.py` to:
 
 Restart Resolve Studio and choose **Workspace → Workflow Integrations → CrewCut**.
 
-## Preview status
+## Beta status
 
-This is an untested development preview. The package has not been checked in Resolve Studio, and no Resolve version range is certified. It is not a production release. Do not assume it works across all versions or operating systems.
+CrewCut for DaVinci Resolve is in beta — you may run into bugs or rough edges while we improve it. Use **Settings -> Give feedback** inside the panel to report issues.

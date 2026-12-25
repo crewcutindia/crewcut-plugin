@@ -5,7 +5,7 @@
   "publishedAt": "2026-12-24T19:54:09Z",
   "changelog": "Updates plugin UI, API key setup links (/workspace#integrations), DaVinci Resolve script, and docs for Team Workspaces, and fixes Member delete permission error handling.",
   "sha256": {
-    "app.js": "5c028ab0f30497a304cbde0c5d47b980eed0f1b00cfc11af604326edda0d656b",
+    "app.js": "1d2b8b2378864826fb85e799921978495056d1745462b5731e11a1cf929ca5fc",
     "styles.css": "c3092dd410f62faaab2ec2041b65ec3e25af2fbe3fd117815f278f759da0fb28"
   }
 }
