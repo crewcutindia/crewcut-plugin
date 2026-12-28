@@ -6,6 +6,6 @@
   "changelog": "Native After Effects Render Queue default (no Media Encoder needed), pre-render settings & engine dialog with per-host prefs, CSXS 9+ floor, security hardening, and DaVinci Resolve Studio Electron plugin (in.crewcut.resolve). Reinstall required.",
   "sha256": {
     "app.js": "00d10df89a9c42e87f6aa6e2a821715d31e06a939dad8a00bb924a886250bfb3",
-    "styles.css": "8130f53575fe287b2eabff6c8307fbb03a95272f31dea78d3d14bde95c4dd353"
+    "styles.css": "a1fb3ccb74df5efb8e4dd0803921903d06217dc10855601b3d50c48619e7e72b"
   }
 }

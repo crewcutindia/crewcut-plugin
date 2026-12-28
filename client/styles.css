@@ -278,6 +278,7 @@ select {
 }
 
 .beta-notice {
+  box-sizing: border-box;
   width: calc(100vw - 32px);
   max-width: 420px;
   margin: auto;
