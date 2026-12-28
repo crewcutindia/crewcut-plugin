@@ -88,7 +88,9 @@ class FakeUI:
         return self._make(props)
 
     def LineEdit(self, props):
-        return self._make(props)
+        w = self._make(props)
+        w.EchoMode = props.get("EchoMode", "Normal")
+        return w
 
     def ComboBox(self, props):
         return self._make(props)
@@ -977,6 +979,69 @@ class ResolveScriptTests(unittest.TestCase):
         self.assertNotIn("x-crewcut-api-key", hdrs)
         self.assertNotIn("authorization", hdrs)
         self.assertNotIn("cookie", hdrs)
+
+    def test_api_key_masked_and_child_widgets_toggle_hidden(self):
+        win, _ui = self._launch_ui()
+        self.assertEqual(win.Find("apiKey").EchoMode, "Password")
+
+        for wid in ("betaTitle", "betaBody", "dismissBetaNotice"):
+            self.assertFalse(win.Find(wid).Hidden)
+        for wid in ("giveFeedback", "versionLabel", "closeSettings"):
+            self.assertTrue(win.Find(wid).Hidden)
+
+        win.On.dismissBetaNotice.Clicked(None)
+        for wid in ("betaTitle", "betaBody", "dismissBetaNotice"):
+            self.assertTrue(win.Find(wid).Hidden)
+
+        win.On.settings.Clicked(None)
+        for wid in ("giveFeedback", "versionLabel", "closeSettings"):
+            self.assertFalse(win.Find(wid).Hidden)
+
+        win.On.closeSettings.Clicked(None)
+        for wid in ("giveFeedback", "versionLabel", "closeSettings"):
+            self.assertTrue(win.Find(wid).Hidden)
+
+    def test_steploop_drains_worker_events_without_runloop(self):
+        win = FakeWindow()
+        ui = FakeUI(win)
+        fake_fusion = types.SimpleNamespace(UIManager=ui)
+        state_box = {"steps": 0, "run_loop_called": False}
+
+        class StepDispatcher:
+            def __init__(self, _ui):
+                pass
+
+            def AddWindow(self, _props, _layout):
+                return win
+
+            def StepLoop(self):
+                state_box["steps"] += 1
+                if state_box["steps"] == 1:
+                    win.Find("apiKey").Text = "cc_live_0123456789abcdef"
+                    win.On.link.Clicked(None)
+                    return False
+                return True
+
+            def RunLoop(self):
+                state_box["run_loop_called"] = True
+
+            def ExitLoop(self):
+                pass
+
+        self.mod.__dict__["resolve"] = object()
+        self.mod.__dict__["fusion"] = fake_fusion
+        self.mod.__dict__["bmd"] = types.SimpleNamespace(UIDispatcher=StepDispatcher)
+        fake_ctx = {"user": {"email": "ed@crewcut.in", "plan": "studio"}, "recentVideos": []}
+        with (
+            mock.patch.object(self.mod.threading, "Thread", FakeThread),
+            mock.patch.object(self.mod, "call_nle", return_value=fake_ctx),
+            mock.patch.object(self.mod.time, "sleep"),
+        ):
+            self.mod._run_workflow()
+
+        self.assertFalse(state_box["run_loop_called"])
+        self.assertTrue(win.Find("link").Enabled)
+        self.assertIn("ed@crewcut.in", win.Find("account").Text)
 
 
 if __name__ == "__main__":

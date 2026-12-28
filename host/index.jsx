@@ -46,11 +46,11 @@ function ccGetHostContext() {
   }
 }
 
-function ccStartRender(outputPath, workAreaOnly, targetId, presetPath) {
+function ccStartRender(outputPath, workAreaOnly, targetId, presetPath, renderSettingsMode, renderEngine) {
   try {
     var hostCode = __ccDetectHostCode();
     if (hostCode === "AEFT") {
-      return __ccOk(__ccAeftRenderComp(outputPath, Boolean(workAreaOnly), targetId));
+      return __ccOk(__ccAeftRenderComp(outputPath, Boolean(workAreaOnly), targetId, renderSettingsMode, renderEngine));
     }
     return __ccOk(__ccPproStartRender(outputPath, Boolean(workAreaOnly), targetId, presetPath));
   } catch (err) {

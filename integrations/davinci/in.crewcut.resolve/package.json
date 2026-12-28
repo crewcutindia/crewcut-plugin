@@ -1,0 +1,7 @@
+{
+  "name": "crewcut-resolve-plugin",
+  "version": "1.0.13",
+  "private": true,
+  "description": "CrewCut Workflow Integration Plugin for DaVinci Resolve Studio",
+  "main": "main.js"
+}

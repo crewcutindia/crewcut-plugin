@@ -708,6 +708,7 @@ def _run_workflow():
     state = {
         "apiKey": config.get("apiKey", ""),
         "betaNoticeSeen": config.get("betaNoticeSeen", False),
+        "settingsOpen": False,
         "cuts": [],
         "folders": [],
         "files": [],
@@ -731,24 +732,23 @@ def _run_workflow():
         "upload", "loadFiles", "uploadFile", "openFile",
     )
 
+    beta_widget_ids = ("betaTitle", "betaBody", "dismissBetaNotice")
+    settings_widget_ids = ("giveFeedback", "versionLabel", "closeSettings")
+
     win = dispatcher.AddWindow(
-        {"ID": "CrewCutWindow", "WindowTitle": PLUGIN_LABEL, "Geometry": [100, 100, 480, 860]},
-        [ui.VGroup({"Spacing": 6}, [
-            ui.HGroup({}, [
-                ui.Label({"Text": PLUGIN_LABEL, "Weight": 0.2}),
-                ui.Button({"ID": "settings", "Text": "Settings", "ToolTip": "CrewCut settings"}),
+        {"ID": "CrewCutWindow", "WindowTitle": PLUGIN_LABEL, "Geometry": [80, 40, 520, 780]},
+        [ui.VGroup({"Spacing": 5}, [
+            ui.HGroup({"Weight": 0}, [
+                ui.Label({"Text": PLUGIN_LABEL, "Weight": 1}),
+                ui.Button({"ID": "settings", "Text": "Settings", "ToolTip": "CrewCut settings", "Weight": 0}),
             ]),
-            ui.VGroup({"ID": "betaNotice", "Hidden": state["betaNoticeSeen"], "Spacing": 4}, [
-                ui.Label({"Text": "CrewCut is in beta", "Weight": 0.2}),
-                ui.Label({"Text": "The DaVinci Resolve plugin is in beta. You may run into bugs or rough edges while we improve it. Use Settings -> Give feedback to report issues.", "WordWrap": True}),
-                ui.Button({"ID": "dismissBetaNotice", "Text": "Continue"}),
-            ]),
-            ui.VGroup({"ID": "settingsPanel", "Hidden": True, "Spacing": 4}, [
-                ui.Button({"ID": "giveFeedback", "Text": "Give feedback"}),
-                ui.Label({"Text": "Version " + PLUGIN_VERSION}),
-                ui.Button({"ID": "closeSettings", "Text": "Close"}),
-            ]),
-            ui.LineEdit({"ID": "apiKey", "Text": state["apiKey"], "PlaceholderText": "CrewCut API key (cc_live_...)"}),
+            ui.Label({"ID": "betaTitle", "Text": "CrewCut is in beta", "Hidden": state["betaNoticeSeen"], "Weight": 0}),
+            ui.Label({"ID": "betaBody", "Text": "The DaVinci Resolve plugin is in beta. You may run into bugs or rough edges while we improve it. Use Settings -> Give feedback to report issues.", "WordWrap": True, "MinimumSize": [0, 38], "Hidden": state["betaNoticeSeen"], "Weight": 0}),
+            ui.Button({"ID": "dismissBetaNotice", "Text": "Continue", "Hidden": state["betaNoticeSeen"], "Weight": 0}),
+            ui.Button({"ID": "giveFeedback", "Text": "Give feedback", "Hidden": True, "Weight": 0}),
+            ui.Label({"ID": "versionLabel", "Text": "Version " + PLUGIN_VERSION, "Hidden": True, "Weight": 0}),
+            ui.Button({"ID": "closeSettings", "Text": "Close", "Hidden": True, "Weight": 0}),
+            ui.LineEdit({"ID": "apiKey", "Text": state["apiKey"], "EchoMode": "Password", "PlaceholderText": "CrewCut API key (cc_live_...)"}),
             ui.HGroup({}, [
                 ui.Button({"ID": "link", "Text": "Link / refresh workspace"}),
                 ui.Label({"ID": "account", "Text": "Not linked", "WordWrap": True}),
@@ -1172,24 +1172,35 @@ def _run_workflow():
             return payload
         start_worker(work)
 
+    def set_widgets_visible(widget_ids, visible):
+        # Resolve Studio's UIManager does not propagate Hidden from VGroup layouts to child widgets.
+        for widget_id in widget_ids:
+            win.Find(widget_id).Hidden = not visible
+        recalc = getattr(win, "RecalcLayout", None)
+        if callable(recalc):
+            recalc()
+
     def dismiss_beta_notice(_event):
         state["betaNoticeSeen"] = True
         try:
             save_config(None, True)
         except OSError:
             set_status("Could not save this preference; the beta notice may show again next time.")
-        win.Find("betaNotice").Hidden = True
+        set_widgets_visible(beta_widget_ids, False)
+
+    def set_settings_open(is_open):
+        state["settingsOpen"] = bool(is_open)
+        set_widgets_visible(settings_widget_ids, state["settingsOpen"])
 
     def toggle_settings(_event):
-        settings_panel = win.Find("settingsPanel")
-        settings_panel.Hidden = not settings_panel.Hidden
+        set_settings_open(not state["settingsOpen"])
 
     def open_feedback(_event):
         try:
             if not _open_http_url(FEEDBACK_FORM_URL):
                 set_status("Could not open the feedback form in your browser.")
             else:
-                win.Find("settingsPanel").Hidden = True
+                set_settings_open(False)
         except Exception as exc:
             set_status("Could not open the feedback form: " + str(exc))
 
@@ -1385,14 +1396,17 @@ def _run_workflow():
     def on_comment_changed(_event):
         disarm_delete_comment()
 
+    running = [True]
+
     def close_window(_event):
+        running[0] = False
         dispatcher.ExitLoop()
 
     win.On.workerSignal.Clicked = on_worker_signal
     win.On.settings.Clicked = toggle_settings
     win.On.dismissBetaNotice.Clicked = dismiss_beta_notice
     win.On.giveFeedback.Clicked = open_feedback
-    win.On.closeSettings.Clicked = lambda _event: setattr(win.Find("settingsPanel"), "Hidden", True)
+    win.On.closeSettings.Clicked = lambda _event: set_settings_open(False)
     win.On.link.Clicked = link_account
     win.On.cuts.CurrentIndexChanged = on_cut_changed
     win.On.comments.CurrentIndexChanged = on_comment_changed
@@ -1411,7 +1425,16 @@ def _run_workflow():
     win.On.uploadFile.Clicked = upload_file
     win.On.CrewCutWindow.Close = close_window
     win.Show()
-    dispatcher.RunLoop()
+    # Resolve Studio 21's RunLoop() starves Python worker threads; poll StepLoop() when available.
+    if callable(getattr(dispatcher, "StepLoop", None)):
+        while running[0]:
+            if dispatcher.StepLoop():
+                break
+            if not events.empty():
+                on_worker_signal(None)
+            time.sleep(0.03)
+    else:
+        dispatcher.RunLoop()
 
 
 def _display_time(seconds):

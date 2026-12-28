@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<BlackmagicDesign>
+    <Plugin>
+        <Id>in.crewcut.resolve</Id>
+        <Name>CrewCut</Name>
+        <Version>1.0.13</Version>
+        <Description>CrewCut review, timeline rendering, and marker sync for DaVinci Resolve Studio</Description>
+        <FilePath>main.js</FilePath>
+    </Plugin>
+</BlackmagicDesign>

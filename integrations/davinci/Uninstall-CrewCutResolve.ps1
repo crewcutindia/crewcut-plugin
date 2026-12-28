@@ -1,11 +1,17 @@
 $ErrorActionPreference = 'Stop'
 
 $targetRoot = Join-Path $env:PROGRAMDATA 'Blackmagic Design\DaVinci Resolve\Support\Workflow Integration Plugins'
-$targetPath = Join-Path $targetRoot 'CrewCut.py'
+$removed = $false
 
-if (Test-Path -LiteralPath $targetPath) {
-  Remove-Item -LiteralPath $targetPath -Force
-  Write-Host 'Removed the CrewCut Resolve workflow script.'
-} else {
-  Write-Host 'CrewCut Resolve workflow script is not installed.'
+foreach ($entry in @('in.crewcut.resolve', 'CrewCut.py')) {
+  $targetPath = Join-Path $targetRoot $entry
+  if (Test-Path -LiteralPath $targetPath) {
+    Remove-Item -LiteralPath $targetPath -Recurse -Force
+    Write-Host "Removed $targetPath"
+    $removed = $true
+  }
+}
+
+if (-not $removed) {
+  Write-Host "CrewCut Resolve plugin was not installed in $targetRoot"
 }

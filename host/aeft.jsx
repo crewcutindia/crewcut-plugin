@@ -92,9 +92,24 @@ function __ccAeftFindComp(targetId) {
   return comps.length > 0 ? comps[0] : null;
 }
 
+function __ccAeftAppPath() {
+  try {
+    if (typeof Folder !== "undefined" && Folder.appPackage && Folder.appPackage.fsName) {
+      return String(Folder.appPackage.fsName);
+    }
+  } catch (ePkg) {}
+  try {
+    if (app && app.path) {
+      return String(app.path);
+    }
+  } catch (ePath) {}
+  return "";
+}
+
 function __ccAeftGetContext() {
   var proj = app && app.project ? app.project : null;
   var projectName = "Untitled Project";
+  var appPath = __ccAeftAppPath();
   var comps;
   var items = [];
   var i;
@@ -107,6 +122,7 @@ function __ccAeftGetContext() {
       host: "AEFT",
       hostLabel: "After Effects",
       appVersion: app && app.version ? String(app.version) : "",
+      appPath: appPath,
       hasProject: false,
       hasActiveItem: false,
       activeItem: null,
@@ -137,6 +153,7 @@ function __ccAeftGetContext() {
     host: "AEFT",
     hostLabel: "After Effects",
     appVersion: app && app.version ? String(app.version) : "",
+    appPath: appPath,
     hasProject: true,
     projectName: projectName,
     hasActiveItem: Boolean(serializedActive),
@@ -236,9 +253,24 @@ function __ccAeftSwapExt(filePath, newExt) {
   return String(filePath).replace(/\.[a-z0-9]{2,5}$/i, "") + newExt;
 }
 
-function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
+function __ccAeftExistingExt(fileObj) {
+  try {
+    var candidate = fileObj ? (fileObj.name || fileObj.fsName || "") : "";
+    if (candidate) {
+      var m = String(candidate).match(/(\.[a-z0-9]{2,5})$/i);
+      if (m && m[1]) {
+        return m[1].toLowerCase();
+      }
+    }
+  } catch (eExt) {}
+  return "";
+}
+
+function __ccAeftRenderComp(outputPath, workAreaOnly, targetId, renderSettingsMode, renderEngine) {
   var comp = __ccAeftRequireActiveComp(targetId);
   var rq = app.project.renderQueue;
+  var useUserSettings = String(renderSettingsMode || "crewcut") === "user";
+  var useAme = String(renderEngine || "ae") === "ame";
   var pausedExisting = [];
   var i;
   var existingItem;
@@ -248,12 +280,15 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
   var targetPath;
   var outFile;
   var finalFile;
+  var queuedInAme = false;
 
   if (rq.rendering) {
     throw new Error("Wait for After Effects Render Queue to finish its active render first.");
   }
+  if (useAme && (typeof rq.queueInAME !== "function" || !rq.canQueueInAME)) {
+    throw new Error("Adobe Media Encoder is not available in this After Effects session. Select After Effects (built-in) instead.");
+  }
 
-  var queuedInAme = false;
   rqItem = null;
 
   try {
@@ -278,9 +313,11 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
     }
 
     rqItem = rq.items.add(comp);
-    try {
-      rqItem.applyTemplate("Best Settings");
-    } catch (eBest) {}
+    if (!useUserSettings) {
+      try {
+        rqItem.applyTemplate("Best Settings");
+      } catch (eBest) {}
+    }
 
     try {
       if (workAreaOnly) {
@@ -293,35 +330,40 @@ function __ccAeftRenderComp(outputPath, workAreaOnly, targetId) {
     } catch (eSpan) {}
 
     om = rqItem.outputModule(1);
-    /* om.templates may be null/undefined on older AE (CS6, CC2014) */
-    var omTemplateList;
-    try {
-      omTemplateList = om.templates;
-    } catch (eOmT) {}
-    picked = __ccAeftPickOutputTemplate(omTemplateList || []);
-    targetPath = __ccAeftSwapExt(outputPath, picked.ext || __ccAeftDefaultLosslessExt());
-    outFile = new File(targetPath);
+    if (useUserSettings) {
+      var existingExt = __ccAeftExistingExt(om.file);
+      picked = { template: "user-default", ext: existingExt || __ccAeftDefaultLosslessExt(), codec: "user", isCustom: true };
+      targetPath = __ccAeftSwapExt(outputPath, picked.ext);
+      outFile = new File(targetPath);
+    } else {
+      /* om.templates may be null/undefined on older AE (CS6, CC2014) */
+      var omTemplateList;
+      try {
+        omTemplateList = om.templates;
+      } catch (eOmT) {}
+      picked = __ccAeftPickOutputTemplate(omTemplateList || []);
+      targetPath = __ccAeftSwapExt(outputPath, picked.ext || __ccAeftDefaultLosslessExt());
+      outFile = new File(targetPath);
+      if (picked.template) {
+        try {
+          om.applyTemplate(picked.template);
+        } catch (eTmpl) {
+          throw new Error("Could not apply Output Module template '" + picked.template + "'.");
+        }
+      }
+    }
     if (outFile.parent && !outFile.parent.exists) {
       outFile.parent.create();
     }
-
-    if (picked.template) {
-      try {
-        om.applyTemplate(picked.template);
-      } catch (eTmpl) {
-        throw new Error("Could not apply Output Module template '" + picked.template + "'.");
-      }
-    }
     om.file = outFile;
-    finalFile = om.file;
 
-    /* shortcut: offloads rendering to AME to keep AE responsive; falls back to
-       synchronous rq.render() if AME is unavailable. Add aerender CLI spawn
-       if AME-less hosts need non-blocking exports. */
-    if (typeof rq.queueInAME === "function" && rq.canQueueInAME) {
+    if (useAme) {
       rq.queueInAME(true);
       queuedInAme = true;
+      finalFile = om.file;
     } else {
+      /* Default to native After Effects Render Queue; rq.canQueueInAME can report
+         true even when Adobe Media Encoder is not installed (error 5027 :: 12). */
       rq.render();
       finalFile = om.file;
     }

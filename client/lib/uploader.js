@@ -49,6 +49,7 @@
     var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : function () {};
 
     var tusUpload = null;
+    var nativeHandle = null;
     var nodeStream = null;
     var paused = false;
     var cancelled = false;
@@ -74,11 +75,13 @@
       }
     }
 
+    var useNativeTus = Boolean(!opts.tusLib && cep && typeof cep.startNativeTusUpload === 'function');
+
     var promise = (async function () {
       if (!api) {
         throw new Error('CrewCut API client unavailable.');
       }
-      if (!tusLib || typeof tusLib.Upload !== 'function') {
+      if (!useNativeTus && (!tusLib || typeof tusLib.Upload !== 'function')) {
         throw new Error('tus-js-client library is not loaded.');
       }
 
@@ -118,61 +121,85 @@
         throw Object.assign(new Error('Upload cancelled.'), { code: 'CANCELLED' });
       }
 
-      var uploadInput = null;
-      if (filePath && cep && typeof cep.createNodeReadStream === 'function') {
-        nodeStream = cep.createNodeReadStream(filePath);
-        uploadInput = nodeStream;
-      }
+      if (useNativeTus) {
+        onPhase('uploading', {
+          title: title,
+          sizeBytes: sizeBytes,
+          videoId: signed.videoId,
+          reviewUrl: signed.reviewUrl,
+        });
+        nativeHandle = cep.startNativeTusUpload(
+          {
+            endpoint: signed.tusEndpoint || signed.uploadUrl,
+            authHeaders: signed.authHeaders || {},
+            filePath: filePath,
+            fileName: fileName,
+            mimeType: mimeType,
+            sizeBytes: sizeBytes,
+            title: title,
+          },
+          onPhase,
+          onProgress
+        );
+        await nativeHandle.promise;
+        settled = true;
+      } else {
+        var uploadInput = null;
+        if (filePath && cep && typeof cep.createNodeReadStream === 'function') {
+          nodeStream = cep.createNodeReadStream(filePath);
+          uploadInput = nodeStream;
+        }
 
-      if (!uploadInput) {
-        cleanupTemp();
-        throw new Error('No readable video file or stream is available for upload.');
-      }
+        if (!uploadInput) {
+          cleanupTemp();
+          throw new Error('No readable video file or stream is available for upload.');
+        }
 
-      onPhase('uploading', {
-        title: title,
-        sizeBytes: sizeBytes,
-        videoId: signed.videoId,
-        reviewUrl: signed.reviewUrl,
-      });
-
-      await new Promise(function (resolve, reject) {
-        rejectUploadPromise = reject;
-        tusUpload = new tusLib.Upload(uploadInput, {
-          endpoint: signed.tusEndpoint || signed.uploadUrl,
-          chunkSize: CHUNK_SIZE_BYTES,
-          retryDelays: RETRY_DELAYS,
-          uploadSize: sizeBytes,
-          storeFingerprintForResuming: false,
-          removeFingerprintOnSuccess: true,
-          headers: signed.authHeaders || {},
-          metadata: {
-            filename: fileName,
-            filetype: mimeType,
-          },
-          onError: function (err) {
-            if (settled) return;
-            settled = true;
-            reject(err || new Error('TUS upload failed.'));
-          },
-          onProgress: function (bytesUploaded, bytesTotal) {
-            var total = bytesTotal || sizeBytes;
-            var pct = total > 0 ? Math.min(100, Math.round((bytesUploaded / total) * 100)) : 0;
-            onProgress({
-              bytesUploaded: bytesUploaded,
-              bytesTotal: total,
-              percent: pct,
-            });
-          },
-          onSuccess: function () {
-            if (settled) return;
-            settled = true;
-            resolve();
-          },
+        onPhase('uploading', {
+          title: title,
+          sizeBytes: sizeBytes,
+          videoId: signed.videoId,
+          reviewUrl: signed.reviewUrl,
         });
 
-        tusUpload.start();
-      });
+        await new Promise(function (resolve, reject) {
+          rejectUploadPromise = reject;
+          tusUpload = new tusLib.Upload(uploadInput, {
+            endpoint: signed.tusEndpoint || signed.uploadUrl,
+            chunkSize: CHUNK_SIZE_BYTES,
+            retryDelays: RETRY_DELAYS,
+            uploadSize: sizeBytes,
+            storeFingerprintForResuming: false,
+            removeFingerprintOnSuccess: true,
+            headers: signed.authHeaders || {},
+            metadata: {
+              filename: fileName,
+              filetype: mimeType,
+            },
+            onError: function (err) {
+              if (settled) return;
+              settled = true;
+              reject(err || new Error('TUS upload failed.'));
+            },
+            onProgress: function (bytesUploaded, bytesTotal) {
+              var total = bytesTotal || sizeBytes;
+              var pct = total > 0 ? Math.min(100, Math.round((bytesUploaded / total) * 100)) : 0;
+              onProgress({
+                bytesUploaded: bytesUploaded,
+                bytesTotal: total,
+                percent: pct,
+              });
+            },
+            onSuccess: function () {
+              if (settled) return;
+              settled = true;
+              resolve();
+            },
+          });
+
+          tusUpload.start();
+        });
+      }
 
       onPhase('finalizing', {
         title: title,
@@ -208,6 +235,11 @@
         return paused;
       },
       pause: function () {
+        if (nativeHandle) {
+          if (cancelled || paused || settled) return false;
+          paused = true;
+          return nativeHandle.pause();
+        }
         if (!tusUpload || cancelled || paused || settled) return false;
         paused = true;
         tusUpload.abort(false);
@@ -215,6 +247,11 @@
         return true;
       },
       resume: function () {
+        if (nativeHandle) {
+          if (cancelled || !paused || settled) return false;
+          paused = false;
+          return nativeHandle.resume();
+        }
         if (!tusUpload || cancelled || !paused || settled) return false;
         paused = false;
         onPhase('uploading', { title: title });
@@ -223,7 +260,12 @@
       },
       cancel: async function () {
         cancelled = true;
-        if (tusUpload && !settled) {
+        if (nativeHandle && !settled) {
+          settled = true;
+          try {
+            await nativeHandle.cancel();
+          } catch (_) {}
+        } else if (tusUpload && !settled) {
           settled = true;
           try {
             await tusUpload.abort(false);

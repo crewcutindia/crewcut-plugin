@@ -129,7 +129,7 @@ test('loader.js fails closed when sha256 is missing and reports EACCES clearly',
   assert.match(sReadOnly.updater.getStatus().message, /read-only/i);
 });
 
-test('aeft.jsx cleans up Render Queue on setup error, queues in AME when available, and skips failed marker counts', () => {
+test('aeft.jsx cleans up Render Queue on setup error, uses native Render Queue by default with opt-in AME, and skips failed marker counts', () => {
   const commonSrc = fs.readFileSync(path.join(repoRoot, 'host', 'common.jsx'), 'utf8');
   const aeftSrc = fs.readFileSync(path.join(repoRoot, 'host', 'aeft.jsx'), 'utf8');
 
@@ -173,10 +173,11 @@ test('aeft.jsx cleans up Render Queue on setup error, queues in AME when availab
   assert.equal(preExisting.render, true);
   assert.equal(addedItem.removed, true);
 
-  // 2. Non-blocking queueInAME is used instead of synchronous rq.render() when supported
+  // 2. Native rq.render() is always used even when canQueueInAME reports true (avoids AE 5027 :: 12 without AME)
   let usedQueueInAME = false;
   let usedSyncRender = false;
-  const ctxAme = vm.createContext({
+  let appliedTemplates = [];
+  const ctxNative = vm.createContext({
     CompItem, RQItemStatus, File: FakeFile,
     app: {
       project: {
@@ -185,23 +186,56 @@ test('aeft.jsx cleans up Render Queue on setup error, queues in AME when availab
           rendering: false, numItems: 0, canQueueInAME: true,
           items: {
             add: () => ({
-              removed: false, remove() { this.removed = true; }, applyTemplate() {},
-              outputModule: () => ({ templates: ['H.264 - Match Render Settings - 15 Mbps'], file: null, applyTemplate() {} }),
+              removed: false, remove() { this.removed = true; },
+              applyTemplate(t) { appliedTemplates.push('rq:' + t); },
+              outputModule: () => ({
+                templates: ['H.264 - Match Render Settings - 15 Mbps'],
+                file: new FakeFile('C:/tmp/default.mov'),
+                applyTemplate(t) { appliedTemplates.push('om:' + t); },
+              }),
             }),
           },
-          queueInAME(startNow) { usedQueueInAME = startNow === true; },
+          queueInAME() { usedQueueInAME = true; },
           render() { usedSyncRender = true; },
         },
       },
     },
   });
-  vm.runInContext(commonSrc, ctxAme);
-  vm.runInContext(aeftSrc, ctxAme);
-  const resAme = JSON.parse(vm.runInContext('__ccOk(__ccAeftRenderComp("C:/tmp/a.mp4", false))', ctxAme));
+  vm.runInContext(commonSrc, ctxNative);
+  vm.runInContext(aeftSrc, ctxNative);
+  const resNative = JSON.parse(vm.runInContext('__ccOk(__ccAeftRenderComp("C:/tmp/a.mp4", false, "", "crewcut"))', ctxNative));
+  assert.equal(usedQueueInAME, false);
+  assert.equal(usedSyncRender, true);
+  assert.equal(resNative.data.status, 'complete');
+  assert.ok(appliedTemplates.includes('rq:Best Settings'));
+  assert.ok(appliedTemplates.includes('om:H.264 - Match Render Settings - 15 Mbps'));
+
+  // 2b. user mode preserves the user's AE Render Queue / Output Module templates and extension
+  appliedTemplates = [];
+  usedSyncRender = false;
+  const resUser = JSON.parse(vm.runInContext('__ccOk(__ccAeftRenderComp("C:/tmp/b.mp4", false, "", "user", "ae"))', ctxNative));
+  assert.equal(usedQueueInAME, false);
+  assert.equal(usedSyncRender, true);
+  assert.deepEqual(appliedTemplates, []);
+  assert.equal(resUser.data.outputPath, 'C:/tmp/b.mov');
+  assert.equal(resUser.data.template, 'user-default');
+
+  // 2c. explicit ame mode uses queueInAME when supported, and throws when unavailable
+  usedQueueInAME = false;
+  usedSyncRender = false;
+  const resAme = JSON.parse(vm.runInContext('__ccOk(__ccAeftRenderComp("C:/tmp/c.mp4", false, "", "crewcut", "ame"))', ctxNative));
   assert.equal(usedQueueInAME, true);
   assert.equal(usedSyncRender, false);
   assert.equal(resAme.data.status, 'rendering');
   assert.equal(resAme.data.mode, 'ame');
+
+  const ctxNoAme = vm.createContext({
+    CompItem, RQItemStatus, File: FakeFile,
+    app: { project: { activeItem: comp, renderQueue: { rendering: false, numItems: 0, canQueueInAME: false, items: { add: () => { throw new Error('should not queue'); } } } } },
+  });
+  vm.runInContext(commonSrc, ctxNoAme);
+  vm.runInContext(aeftSrc, ctxNoAme);
+  assert.throws(() => vm.runInContext('__ccAeftRenderComp("C:/tmp/d.mp4", false, "", "crewcut", "ame")', ctxNoAme), /Media Encoder is not available/);
 
   // 3. Failed marker setValueAtTime must not be counted as added
   const compBadMarker = Object.assign(new CompItem(), {

@@ -1,4 +1,12 @@
 (function (root) {
+  if (root.CrewCutResolve) {
+    root.CrewCutCep = root.CrewCutResolve;
+    if (typeof module !== 'undefined' && module.exports) {
+      module.exports = root.CrewCutResolve;
+    }
+    return;
+  }
+
   var Format = root.CrewCutFormat || (typeof require === 'function' ? require('./format.js') : null);
   var Api = root.CrewCutApi || (typeof require === 'function' ? require('./api.js') : null);
 
@@ -518,13 +526,101 @@
     return '';
   }
 
-  function startHostRender(outputPath, workAreaOnly, targetId, presetPath) {
+  function normalizeRenderSettingsMode(raw) {
+    return raw === 'user' ? 'user' : 'crewcut';
+  }
+
+  function normalizeRenderEngine(raw) {
+    return raw === 'ame' ? 'ame' : 'ae';
+  }
+
+  function normalizeRenderPrefsByHost(raw) {
+    var out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    var keys = Object.keys(raw);
+    for (var i = 0; i < keys.length; i++) {
+      var k = String(keys[i] || '').toUpperCase();
+      var entry = raw[keys[i]];
+      if (!k || !entry || typeof entry !== 'object') continue;
+      out[k] = {
+        renderSettingsMode: normalizeRenderSettingsMode(entry.renderSettingsMode),
+        renderEngine: normalizeRenderEngine(entry.renderEngine),
+        hideRenderPrompt: !!entry.hideRenderPrompt,
+      };
+    }
+    return out;
+  }
+
+  function isMediaEncoderInstalledAsync(appPath) {
+    var nodeReq = getNodeRequire();
+    if (!nodeReq) return Promise.resolve(null);
+    return (async function () {
+      try {
+        var fs = nodeReq('fs');
+        var path = nodeReq('path');
+        var os = nodeReq('os');
+        var platform = (os && typeof os.platform === 'function')
+          ? os.platform()
+          : (typeof process !== 'undefined' && process ? process.platform : '');
+        var roots = [];
+        function addRoot(dir) {
+          if (dir && roots.indexOf(dir) === -1) roots.push(dir);
+        }
+        if (appPath) {
+          var appParent = path.dirname(String(appPath));
+          addRoot(appParent);
+          // AE Windows/macOS appPath often points inside Support Files or .app/Contents.
+          addRoot(path.dirname(appParent));
+        }
+        if (platform === 'darwin') {
+          addRoot('/Applications');
+        } else if (platform === 'win32') {
+          var env = (typeof process !== 'undefined' && process && process.env) ? process.env : {};
+          if (env.ProgramFiles) addRoot(path.join(env.ProgramFiles, 'Adobe'));
+          if (env['ProgramFiles(x86)']) addRoot(path.join(env['ProgramFiles(x86)'], 'Adobe'));
+          addRoot('C:\\Program Files\\Adobe');
+        }
+        for (var i = 0; i < roots.length; i++) {
+          var rootDir = roots[i];
+          var names = await readDirAsync(fs, rootDir);
+          for (var j = 0; j < names.length; j++) {
+            var name = String(names[j] || '');
+            var lower = name.toLowerCase();
+            if (lower.indexOf('adobe media encoder') !== 0) continue;
+            var full = path.join(rootDir, name);
+            var st = await lstatAsync(fs, full);
+            if (!st || !st.isDirectory()) continue;
+            if (platform === 'darwin') {
+              if (lower.slice(-4) === '.app') return true;
+              var inner = await readDirAsync(fs, full);
+              for (var k = 0; k < inner.length; k++) {
+                var innerLower = String(inner[k] || '').toLowerCase();
+                if (innerLower.indexOf('adobe media encoder') !== -1 && innerLower.slice(-4) === '.app') {
+                  return true;
+                }
+              }
+            } else if (platform === 'win32') {
+              var exeStat = await lstatAsync(fs, path.join(full, 'Adobe Media Encoder.exe'));
+              if (exeStat && exeStat.isFile()) return true;
+            }
+          }
+        }
+        return false;
+      } catch (_) {
+        return null;
+      }
+    })();
+  }
+
+  function startHostRender(outputPath, workAreaOnly, targetId, presetPath, renderSettingsMode, renderEngine) {
     return evalScript(
       'ccStartRender(' +
         escapeJsArg(outputPath) + ', ' +
         Boolean(workAreaOnly) + ', ' +
         escapeJsArg(String(targetId || '')) + ', ' +
-        escapeJsArg(String(presetPath || '')) + ')'
+        escapeJsArg(String(presetPath || '')) + ', ' +
+        escapeJsArg(String(renderSettingsMode || 'crewcut')) + ', ' +
+        escapeJsArg(String(renderEngine || 'ae')) + ')'
     );
   }
 
@@ -551,6 +647,10 @@
       apiBaseUrl: Api.DEFAULT_API_BASE_URL,
       appOrigin: Api.DEFAULT_APP_ORIGIN,
       betaNoticeSeen: false,
+      renderSettingsMode: 'crewcut',
+      renderEngine: 'ae',
+      hideRenderPrompt: false,
+      renderPrefsByHost: {},
     };
 
     var filePath = getConfigFilePath();
@@ -565,6 +665,10 @@
             apiBaseUrl: Format.normalizeBaseUrl(parsed && parsed.apiBaseUrl, Api.DEFAULT_API_BASE_URL),
             appOrigin: Format.normalizeBaseUrl(Api.migrateAppUrl(parsed && parsed.appOrigin), Api.DEFAULT_APP_ORIGIN),
             betaNoticeSeen: !!(parsed && parsed.betaNoticeSeen),
+            renderSettingsMode: normalizeRenderSettingsMode(parsed && parsed.renderSettingsMode),
+            renderEngine: normalizeRenderEngine(parsed && parsed.renderEngine),
+            hideRenderPrompt: !!(parsed && parsed.hideRenderPrompt),
+            renderPrefsByHost: normalizeRenderPrefsByHost(parsed && parsed.renderPrefsByHost),
           };
         }
       } catch (_) {}
@@ -580,6 +684,10 @@
         apiBaseUrl: Format.normalizeBaseUrl(parsedLocal && parsedLocal.apiBaseUrl, Api.DEFAULT_API_BASE_URL),
         appOrigin: Format.normalizeBaseUrl(Api.migrateAppUrl(parsedLocal && parsedLocal.appOrigin), Api.DEFAULT_APP_ORIGIN),
         betaNoticeSeen: !!(parsedLocal && parsedLocal.betaNoticeSeen),
+        renderSettingsMode: normalizeRenderSettingsMode(parsedLocal && parsedLocal.renderSettingsMode),
+        renderEngine: normalizeRenderEngine(parsedLocal && parsedLocal.renderEngine),
+        hideRenderPrompt: !!(parsedLocal && parsedLocal.hideRenderPrompt),
+        renderPrefsByHost: normalizeRenderPrefsByHost(parsedLocal && parsedLocal.renderPrefsByHost),
       };
     } catch (_) {
       return defaults;
@@ -593,6 +701,10 @@
       apiBaseUrl: Format.normalizeBaseUrl(cfg.apiBaseUrl, Api.DEFAULT_API_BASE_URL),
       appOrigin: Format.normalizeBaseUrl(Api.migrateAppUrl(cfg.appOrigin), Api.DEFAULT_APP_ORIGIN),
       betaNoticeSeen: !!cfg.betaNoticeSeen,
+      renderSettingsMode: normalizeRenderSettingsMode(cfg.renderSettingsMode),
+      renderEngine: normalizeRenderEngine(cfg.renderEngine),
+      hideRenderPrompt: !!cfg.hideRenderPrompt,
+      renderPrefsByHost: normalizeRenderPrefsByHost(cfg.renderPrefsByHost),
     };
 
     var filePath = getConfigFilePath();
@@ -840,6 +952,7 @@
     statFileAsync: statFileAsync,
     isFileUnlockedAsync: isFileUnlockedAsync,
     findH264PresetAsync: findH264PresetAsync,
+    isMediaEncoderInstalledAsync: isMediaEncoderInstalledAsync,
     deleteFileSafe: deleteFileSafe,
     createNodeReadStream: createNodeReadStream,
     getNodeTus: getNodeTus,

@@ -34,10 +34,13 @@
 - Production installers (`install.bat`, `scripts/install-dev.ps1 -Copy`) **do not** copy `.debug` and wipe the existing `%APPDATA%\Adobe\CEP\extensions\in.crewcut.nle` directory before copying, removing legacy `.debug` files on reinstall.
 - `.debug` remains in the git repo solely for local developer junction installs (`scripts/install-dev.ps1`).
 - **Existing installed plugins** still running an older `loader.js` without signature enforcement will not gain signature verification via OTA (old `loader.js` only overwrites `app.js`/`styles.css`/`version.json`). Users must reinstall the new package (`.zxp` / `install.bat`) once. Publish release notes instructing existing users to uninstall the legacy preview and reinstall.
+- Legacy OTA-only installs also do not receive `client/index.html` or `client/lib/` updates, so they must reinstall the full package to get `<dialog id="render-settings-dialog">` and updated host bridges.
 
-## 5. Runtime Compatibility Floor (`CSXS 11.0` vs `tus-js-client` Node 18)
-- `CSXS/manifest.xml` now requires **CSXS 11.0** (`PPRO [22.0,99.9]`, `AEFT [22.0,99.9]`, CC 2022+) because CSXS 9 (Node 8.6.0 / Chromium 61) lacks `crypto.verify` (Ed25519 requires Node >= 12.0.0) and modern TLS/Chromium APIs.
-- Note: `tus-js-client@4.3.1` declares `"engines": { "node": ">=18" }` (shipped in CSXS 12 / CC 2025+). Automated inspection of `node_modules/tus-js-client/lib.es5/node/` shows ES5-transpiled code using `http`, `https`, `fs`, and `url.parse` (no `fs.promises`, `globalThis`, `AbortController`, or `node:` imports), **but CSXS 11 (Node 15.9 / 17.7) remains unverified until tested in real Adobe hosts.**
+## 5. Runtime Compatibility Floor (`CSXS 9.0` vs Ed25519 / `tus-js-client` Node 18)
+- `CSXS/manifest.xml` targets **CSXS 9.0+** (`PPRO [13.0,99.9]`, `AEFT [16.0,99.9]`, CC 2019–2026+) to maximize editor reach while silent OTA remains disabled (`OTA_PUBLIC_KEY_PEM = ''`).
+- `loader.js` fails closed (`typeof crypto.verify !== 'function' -> false`) on CSXS 9–10 (Node < 12) when silent OTA is ever enabled, prompting reinstall rather than bypassing signature verification.
+- Note: `tus-js-client@4.3.1` declares `"engines": { "node": ">=18" }` (shipped in CSXS 12 / CC 2025+). Automated inspection of `node_modules/tus-js-client/lib.es5/node/` shows ES5-transpiled code using `http`, `https`, `fs`, and `url.parse`, **but CSXS 9–11 (CC 2019–2024) remain unverified locally** — only Premiere Pro 26.3.2 & After Effects 26.3 (CSXS 12) are verified here.
+- **DaVinci Resolve Studio (`in.crewcut.resolve`):** Uses sandboxed Electron (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`) with Blackmagic's `WorkflowIntegration.node`. Targets Resolve Studio 19.0.2–21.x (best-effort 17–19.0.1); Free edition is blocked by Blackmagic.
 
 ## 6. Approved Credential-Bearing Transport
 - `api.js` and `cepBridge.js` accept only `https://` (or loopback `http://` for local dev) and `api.js` sends `redirect: 'error'` with `x-crewcut-api-key`.

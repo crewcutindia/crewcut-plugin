@@ -4,7 +4,7 @@
   var Cep = root.CrewCutCep;
   var Uploader = root.CrewCutUploader;
 
-  var APP_VERSION = '1.0.12';
+  var APP_VERSION = '1.0.13';
   var REINSTALL_MSG = 'Older plugin libraries detected. Reinstall the latest CrewCut package from crewcut.in/downloads.';
   var REQUIRED_API_METHODS = [
     'replyComment',
@@ -141,11 +141,33 @@
     settingsPanel: document.getElementById('settings-panel'),
     btnFeedbackForm: document.getElementById('btn-feedback-form'),
     settingsVersion: document.getElementById('settings-version'),
+    settingsShowRenderPrompt: document.getElementById('settings-show-render-prompt'),
     betaNotice: document.getElementById('beta-notice'),
+    renderSettingsDialog: document.getElementById('render-settings-dialog'),
+    renderSettingsForm: document.getElementById('render-settings-form'),
+    renderModeCrewCut: document.getElementById('render-mode-crewcut'),
+    renderModeUser: document.getElementById('render-mode-user'),
+    renderModeCrewCutHint: document.getElementById('render-mode-crewcut-hint'),
+    renderModeUserHint: document.getElementById('render-mode-user-hint'),
+    renderEngineFieldset: document.getElementById('render-engine-fieldset'),
+    renderEngineAe: document.getElementById('render-engine-ae'),
+    renderEngineAme: document.getElementById('render-engine-ame'),
+    renderEngineError: document.getElementById('render-engine-error'),
+    renderDontShowAgain: document.getElementById('render-dont-show-again'),
+    renderDontShowHint: document.getElementById('render-dont-show-hint'),
+    btnRenderSettingsCancel: document.getElementById('btn-render-settings-cancel'),
+    btnRenderSettingsConfirm: document.getElementById('btn-render-settings-confirm'),
   };
 
   var config = Cep.loadConfig();
   config.appOrigin = appOrigin(config.appOrigin);
+  config.renderSettingsMode = config.renderSettingsMode === 'user' ? 'user' : 'crewcut';
+  config.renderEngine = config.renderEngine === 'ame' ? 'ame' : 'ae';
+  config.hideRenderPrompt = Boolean(config.hideRenderPrompt);
+  var RENDER_PROMPT_HIDDEN_KEY = 'crewcut_hide_render_prompt_v1';
+  var RENDER_SETTINGS_MODE_KEY = 'crewcut_render_settings_mode_v1';
+  var RENDER_ENGINE_KEY = 'crewcut_render_engine_v1';
+  var AME_MISSING_ERROR = 'Adobe Media Encoder is not installed on this computer. Install it from Creative Cloud, or select After Effects (built-in) to render directly.';
   var keyTouched = false;
   var announceTimer = null;
 
@@ -1068,8 +1090,10 @@
     var projPrefix = currentHost && currentHost.projectName ? currentHost.projectName + ' · ' : '';
     el.hostSourceName.textContent = projPrefix + item.name;
 
+    var isResolve = currentHost && currentHost.host === 'RESOLVE';
+    var itemKindLabel = item.kind === 'composition' ? 'Comp' : (isResolve ? 'Timeline' : 'Sequence');
     var metaParts = [
-      item.kind === 'composition' ? 'Comp' : 'Sequence',
+      itemKindLabel,
       Format.formatTimecode(item.durationSeconds),
     ];
     if (item.width && item.height) {
@@ -1114,7 +1138,9 @@
     if (hostItems.length === 0) {
       var emptyOpt = document.createElement('option');
       emptyOpt.value = '';
-      emptyOpt.textContent = host.host === 'AEFT' ? 'No compositions found in project' : 'No sequences found in project';
+      emptyOpt.textContent = host.host === 'AEFT'
+        ? 'No compositions found in project'
+        : (host.host === 'RESOLVE' ? 'No timelines found in project' : 'No sequences found in project');
       el.hostItemSelect.appendChild(emptyOpt);
       return;
     }
@@ -1160,7 +1186,7 @@
 
     if (!host.hasProject) {
       el.hostSourceName.textContent = 'No project open';
-      el.hostSourceMeta.textContent = 'Open a ' + host.hostLabel + ' project to select a sequence or composition.';
+      el.hostSourceMeta.textContent = 'Open a ' + host.hostLabel + ' project to select a ' + (host.host === 'RESOLVE' ? 'timeline' : 'sequence or composition') + '.';
       selectedHostItemId = '';
       renderHostItemsDropdown(host);
       applySelectedHostItem(null, true);
@@ -1168,10 +1194,14 @@
     }
 
     if (hostItems.length === 0 || !host.activeItem) {
-      el.hostSourceName.textContent = host.host === 'AEFT' ? 'No composition in project' : 'No sequence in project';
+      el.hostSourceName.textContent = host.host === 'AEFT'
+        ? 'No composition in project'
+        : (host.host === 'RESOLVE' ? 'No timeline in project' : 'No sequence in project');
       el.hostSourceMeta.textContent = host.host === 'AEFT'
         ? 'Create or open a composition in After Effects, then click Refresh host.'
-        : 'Create or open a sequence in Premiere Pro, then click Refresh host.';
+        : (host.host === 'RESOLVE'
+          ? 'Create or open a timeline in DaVinci Resolve, then click Refresh host.'
+          : 'Create or open a sequence in Premiere Pro, then click Refresh host.');
       selectedHostItemId = '';
       renderHostItemsDropdown(host);
       applySelectedHostItem(null, true);
@@ -1239,7 +1269,182 @@
     return Boolean(Cep.deleteFileSafe(filePath));
   }
 
-  async function renderFromHost(title, workAreaOnly, targetId, itemName) {
+  function getHostKey() {
+    var code = (currentHost && currentHost.host) || (Cep.getHostEnvironment ? (Cep.getHostEnvironment() || {}).host : '') || 'DEFAULT';
+    return String(code).toUpperCase();
+  }
+
+  function getHostRenderPrefs() {
+    var hostKey = getHostKey();
+    var map = config.renderPrefsByHost && typeof config.renderPrefsByHost === 'object' ? config.renderPrefsByHost : null;
+    var entry = map && map[hostKey] && typeof map[hostKey] === 'object' ? map[hostKey] : null;
+    var modeSource = entry ? entry.renderSettingsMode : config.renderSettingsMode;
+    var engineSource = entry ? entry.renderEngine : config.renderEngine;
+    var hideSource = entry ? entry.hideRenderPrompt : config.hideRenderPrompt;
+    return {
+      mode: modeSource === 'user' ? 'user' : 'crewcut',
+      engine: engineSource === 'ame' ? 'ame' : 'ae',
+      hidePrompt: Boolean(hideSource),
+    };
+  }
+
+  function persistRenderPrefs(mode, hidePrompt, engine) {
+    var hostKey = getHostKey();
+    var currentPrefs = getHostRenderPrefs();
+    var nextMode = mode === 'user' ? 'user' : 'crewcut';
+    var nextEngine = engine === 'ame' ? 'ame' : (engine === 'ae' ? 'ae' : currentPrefs.engine);
+    var nextHide = Boolean(hidePrompt);
+    var nextMap = Object.assign({}, config.renderPrefsByHost && typeof config.renderPrefsByHost === 'object' ? config.renderPrefsByHost : {});
+    nextMap[hostKey] = {
+      renderSettingsMode: nextMode,
+      renderEngine: nextEngine,
+      hideRenderPrompt: nextHide,
+    };
+    config.renderPrefsByHost = nextMap;
+    try {
+      if (root.localStorage) {
+        root.localStorage.setItem(RENDER_SETTINGS_MODE_KEY + ':' + hostKey, nextMode);
+        root.localStorage.setItem(RENDER_ENGINE_KEY + ':' + hostKey, nextEngine);
+        root.localStorage.setItem(RENDER_PROMPT_HIDDEN_KEY + ':' + hostKey, nextHide ? 'true' : 'false');
+      }
+    } catch (_) {}
+    try {
+      config = Cep.saveConfig(Object.assign({}, config, { renderPrefsByHost: nextMap }));
+    } catch (_) {}
+    if (el.settingsShowRenderPrompt) {
+      el.settingsShowRenderPrompt.checked = !nextHide;
+    }
+  }
+
+  function setRenderEngineError(message) {
+    if (!el.renderEngineError) return;
+    if (!message) {
+      el.renderEngineError.hidden = true;
+      el.renderEngineError.textContent = '';
+      return;
+    }
+    el.renderEngineError.hidden = false;
+    el.renderEngineError.textContent = message;
+    announce(message);
+  }
+
+  function updateRenderDontShowHint() {
+    if (!el.renderDontShowHint || !el.renderDontShowAgain) return;
+    el.renderDontShowHint.textContent = el.renderDontShowAgain.checked
+      ? 'This dialog will stay hidden. You can ask to show it again anytime in Settings.'
+      : 'You can turn this dialog off or back on anytime in Settings.';
+  }
+
+  function promptRenderSettings() {
+    var prefs = getHostRenderPrefs();
+    var savedEngine = prefs.engine;
+    var savedMode = prefs.mode;
+    if (prefs.hidePrompt) {
+      return Promise.resolve({ mode: savedMode, engine: savedEngine });
+    }
+    var dlg = el.renderSettingsDialog;
+    if (!dlg || typeof dlg.showModal !== 'function') {
+      return Promise.resolve({ mode: savedMode, engine: savedEngine });
+    }
+    var hostCode = currentHost && currentHost.host ? currentHost.host : '';
+    var isAeft = hostCode === 'AEFT';
+    if (el.renderModeCrewCutHint) {
+      el.renderModeCrewCutHint.textContent = isAeft
+        ? 'Best Settings + H.264 MP4 tuned for client review.'
+        : (hostCode === 'RESOLVE'
+          ? 'H.264 MP4 configured automatically for client review.'
+          : 'H.264 MP4 preset tuned for client review.');
+    }
+    if (el.renderModeUserHint) {
+      el.renderModeUserHint.textContent = isAeft
+        ? 'Keep your After Effects default Render Queue template.'
+        : (hostCode === 'RESOLVE'
+          ? 'Keep your current Deliver page format, codec, and bitrate.'
+          : 'Pick your own Premiere / Media Encoder .epr preset file.');
+    }
+    if (el.renderModeCrewCut && el.renderModeUser) {
+      var useUser = savedMode === 'user';
+      el.renderModeCrewCut.checked = !useUser;
+      el.renderModeUser.checked = useUser;
+    }
+    if (el.renderEngineFieldset) {
+      el.renderEngineFieldset.hidden = !isAeft;
+    }
+    if (el.renderEngineAe && el.renderEngineAme) {
+      var useAme = isAeft && savedEngine === 'ame';
+      el.renderEngineAe.checked = !useAme;
+      el.renderEngineAme.checked = useAme;
+    }
+    setRenderEngineError('');
+    if (el.renderDontShowAgain) {
+      el.renderDontShowAgain.checked = false;
+      updateRenderDontShowHint();
+    }
+
+    return new Promise(function (resolve) {
+      dlg.returnValue = '';
+      var lastAction = '';
+      var form = el.renderSettingsForm;
+      var checkingAme = false;
+
+      var onCancelClick = function () { lastAction = 'cancel'; };
+      var onConfirmClick = function () { lastAction = 'confirm'; };
+      var onSubmit = async function (e) {
+        var action = (e && e.submitter && e.submitter.value) || lastAction || 'confirm';
+        lastAction = '';
+        if (action !== 'confirm') {
+          return;
+        }
+        if (isAeft && el.renderEngineAme && el.renderEngineAme.checked && typeof Cep.isMediaEncoderInstalledAsync === 'function') {
+          e.preventDefault();
+          if (checkingAme) return;
+          checkingAme = true;
+          setRenderEngineError('');
+          if (el.btnRenderSettingsConfirm) el.btnRenderSettingsConfirm.disabled = true;
+          try {
+            var installed = await Cep.isMediaEncoderInstalledAsync(currentHost && currentHost.appPath ? currentHost.appPath : '');
+            if (installed === false) {
+              setRenderEngineError(AME_MISSING_ERROR);
+              return;
+            }
+            dlg.close('confirm');
+          } finally {
+            checkingAme = false;
+            if (el.btnRenderSettingsConfirm) el.btnRenderSettingsConfirm.disabled = false;
+          }
+        }
+      };
+
+      var onClose = function () {
+        dlg.removeEventListener('close', onClose);
+        if (form) form.removeEventListener('submit', onSubmit);
+        if (el.btnRenderSettingsCancel) el.btnRenderSettingsCancel.removeEventListener('click', onCancelClick);
+        if (el.btnRenderSettingsConfirm) el.btnRenderSettingsConfirm.removeEventListener('click', onConfirmClick);
+        var val = dlg.returnValue;
+        // Reset returnValue so a stale value cannot leak on the next Esc/dismiss.
+        dlg.returnValue = '';
+        if (val !== 'confirm') {
+          resolve(null);
+          return;
+        }
+        var chosenMode = el.renderModeUser && el.renderModeUser.checked ? 'user' : 'crewcut';
+        var chosenEngine = isAeft && el.renderEngineAme && el.renderEngineAme.checked ? 'ame' : 'ae';
+        var hideNext = Boolean(el.renderDontShowAgain && el.renderDontShowAgain.checked);
+        persistRenderPrefs(chosenMode, hideNext, chosenEngine);
+        resolve({ mode: chosenMode, engine: chosenEngine });
+      };
+
+      if (el.btnRenderSettingsCancel) el.btnRenderSettingsCancel.addEventListener('click', onCancelClick);
+      if (el.btnRenderSettingsConfirm) el.btnRenderSettingsConfirm.addEventListener('click', onConfirmClick);
+      if (form) form.addEventListener('submit', onSubmit);
+      dlg.addEventListener('close', onClose);
+      dlg.showModal();
+    });
+  }
+
+  async function renderFromHost(title, workAreaOnly, targetId, itemName, renderSettingsMode, renderEngine) {
+    var mode = renderSettingsMode === 'user' ? 'user' : 'crewcut';
+    var engine = renderEngine === 'ame' ? 'ame' : 'ae';
     var tempPath = Cep.getTempRenderPath(title, '.mp4');
     if (!tempPath) {
       throw new Error('Temporary render path unavailable outside CEP Node runtime.');
@@ -1259,20 +1464,33 @@
     showProgressUI(
       'Rendering ' + (itemName || 'cut') + '...',
       null,
-      currentHost.host === 'AEFT' ? 'Preparing composition export...' : 'Queued in Adobe Media Encoder...',
+      currentHost.host === 'AEFT'
+        ? (engine === 'ame' ? 'Queued in Adobe Media Encoder...' : 'Rendering natively in After Effects...')
+        : (currentHost.host === 'RESOLVE' ? 'Queued in DaVinci Resolve...' : 'Queued in Adobe Media Encoder...'),
       false,
       false
     );
 
     var presetPath = '';
-    if (currentHost.host === 'PPRO' && typeof Cep.findH264PresetAsync === 'function') {
-      presetPath = await Cep.findH264PresetAsync(currentHost.appPath || '');
+    if (currentHost.host === 'PPRO') {
+      if (mode === 'user' && typeof Cep.pickFileDialog === 'function') {
+        var pickedPreset = Cep.pickFileDialog('Select your Premiere / Media Encoder .epr preset');
+        if (!pickedPreset || !pickedPreset.path) {
+          throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
+        }
+        if (!/\.epr$/i.test(String(pickedPreset.name || pickedPreset.path))) {
+          throw new Error('Please select an Adobe Media Encoder preset file (.epr).');
+        }
+        presetPath = pickedPreset.path;
+      } else if (typeof Cep.findH264PresetAsync === 'function') {
+        presetPath = await Cep.findH264PresetAsync(currentHost.appPath || '');
+      }
       if (state.cancelled) {
         throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
       }
     }
 
-    var startRes = await Cep.startHostRender(tempPath, workAreaOnly, targetId, presetPath);
+    var startRes = await Cep.startHostRender(tempPath, workAreaOnly, targetId, presetPath, mode, engine);
     if (!startRes || !startRes.ok) {
       throw new Error((startRes && startRes.error) || 'Host render failed.');
     }
@@ -1323,7 +1541,7 @@
         throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
       }
 
-      if (typeof Cep.statFileAsync === 'function') {
+      if (typeof Cep.statFileAsync === 'function' && state.renderMode !== 'resolve') {
         var asyncInfo = await Cep.statFileAsync(state.tempPath);
         if (asyncInfo && asyncInfo.sizeBytes > 0) {
           sawOutputFile = true;
@@ -1406,7 +1624,13 @@
         throw Object.assign(new Error('Render cancelled.'), { code: 'CANCELLED' });
       }
       if (st.status === 'error') {
-        throw new Error(st.error || 'Adobe Media Encoder reported an export error.');
+        throw new Error(st.error || (state.renderMode === 'resolve' ? 'DaVinci Resolve reported a render error.' : 'Adobe Media Encoder reported an export error.'));
+      }
+      if (typeof st.percent === 'number' && Number.isFinite(st.percent)) {
+        var metaMsg = st.fileSize > 0
+          ? 'Encoding · ' + Format.formatBytes(st.fileSize) + ' written'
+          : (state.renderMode === 'resolve' ? 'Rendering in DaVinci Resolve...' : 'Encoding...');
+        showProgressUI('Rendering ' + (itemName || 'cut') + '...', Math.max(0, Math.min(100, Math.round(st.percent))), metaMsg, false, false);
       }
       if (st.fileSize > 0) {
         sawOutputFile = true;
@@ -1417,7 +1641,7 @@
           lastProgressAt = Date.now();
         }
         el.uploadProgressMeta.textContent = 'Encoding · ' + Format.formatBytes(st.fileSize) + ' written';
-      } else if (typeof Cep.statFileAsync !== 'function' && !sawOutputFile) {
+      } else if (state.renderMode !== 'resolve' && typeof Cep.statFileAsync !== 'function' && !sawOutputFile) {
         missingPolls++;
         if (missingPolls >= AME_MISSING_MAX_POLLS || (Date.now() - ameStartTime >= AME_MISSING_TIMEOUT_MS)) {
           state.ameStopUnsupported = true;
@@ -1441,6 +1665,25 @@
       return;
     }
 
+    var renderChoice = await promptRenderSettings();
+    if (!renderChoice) {
+      return;
+    }
+    if (
+      typeof Cep.isMediaEncoderInstalledAsync === 'function' &&
+      (currentHost.host === 'PPRO' || (currentHost.host === 'AEFT' && renderChoice.engine === 'ame'))
+    ) {
+      var ameInstalled = await Cep.isMediaEncoderInstalledAsync(currentHost.appPath || '');
+      if (ameInstalled === false) {
+        setUploadError(
+          currentHost.host === 'PPRO'
+            ? 'Adobe Media Encoder is not installed on this computer. Install it from Creative Cloud to render from Premiere Pro.'
+            : (AME_MISSING_ERROR + (getHostRenderPrefs().hidePrompt ? ' Turn on "Ask before rendering" in Settings to switch back to After Effects (built-in).' : ''))
+        );
+        return;
+      }
+    }
+
     var rawTitle = el.uploadTitleInput.value.trim();
     var folderId = el.uploadFolderSelect.value || null;
     var client = makeClient();
@@ -1455,7 +1698,7 @@
         ? Math.max(0, Number(item.rangeEndSeconds || 0) - Number(item.rangeStartSeconds || 0))
         : Number(item.durationSeconds || 0);
 
-      renderedTempPath = await renderFromHost(hostTitle, workAreaOnly, item.id, item.name);
+      renderedTempPath = await renderFromHost(hostTitle, workAreaOnly, item.id, item.name, renderChoice.mode, renderChoice.engine);
       myTransfer = activeTransfer;
       if (mySessionSeq !== sessionSeq || (myTransfer && myTransfer.cancelled)) {
         await cleanupTempRenderIfSafe(
@@ -2190,6 +2433,27 @@
           Cep.openExternalUrl(FEEDBACK_FORM_URL);
         });
       }
+      if (el.settingsShowRenderPrompt) {
+        el.settingsShowRenderPrompt.checked = !getHostRenderPrefs().hidePrompt;
+        el.settingsShowRenderPrompt.addEventListener('change', function () {
+          var prefs = getHostRenderPrefs();
+          persistRenderPrefs(prefs.mode, !el.settingsShowRenderPrompt.checked, prefs.engine);
+        });
+      }
+    }
+
+    if (el.renderDontShowAgain) {
+      el.renderDontShowAgain.addEventListener('change', updateRenderDontShowHint);
+    }
+    if (el.renderEngineAe) {
+      el.renderEngineAe.addEventListener('change', function () {
+        if (el.renderEngineAe.checked) setRenderEngineError('');
+      });
+    }
+    if (el.renderEngineAme) {
+      el.renderEngineAme.addEventListener('change', function () {
+        if (el.renderEngineAme.checked) setRenderEngineError('');
+      });
     }
 
     if (el.betaNotice) {
@@ -2306,6 +2570,17 @@
       feedbackButton.id = 'btn-feedback-form';
       feedbackButton.className = 'settings-action';
       feedbackButton.textContent = 'Give feedback';
+      var promptToggleWrap = document.createElement('label');
+      promptToggleWrap.className = 'checkbox-label settings-toggle-row';
+      var promptToggleInput = document.createElement('input');
+      promptToggleInput.type = 'checkbox';
+      promptToggleInput.id = 'settings-show-render-prompt';
+      promptToggleInput.className = 'checkbox-input';
+      promptToggleInput.checked = !getHostRenderPrefs().hidePrompt;
+      var promptToggleText = document.createElement('span');
+      promptToggleText.className = 'checkbox-text';
+      promptToggleText.textContent = 'Ask before rendering';
+      promptToggleWrap.append(promptToggleInput, promptToggleText);
       var versionLine = document.createElement('p');
       versionLine.className = 'settings-version muted-copy';
       versionLine.appendChild(document.createTextNode('Version '));
@@ -2315,13 +2590,14 @@
       versionValue.textContent = APP_VERSION;
       versionLine.appendChild(versionValue);
 
-      settingsPanel.append(settingsHeading, feedbackButton, versionLine);
+      settingsPanel.append(settingsHeading, feedbackButton, promptToggleWrap, versionLine);
       settingsRoot.append(settingsButton, settingsPanel);
       topbarActions.appendChild(settingsRoot);
       el.settingsRoot = settingsRoot;
       el.btnSettings = settingsButton;
       el.settingsPanel = settingsPanel;
       el.btnFeedbackForm = feedbackButton;
+      el.settingsShowRenderPrompt = promptToggleInput;
       el.settingsVersion = versionValue;
     }
 
@@ -2378,12 +2654,28 @@
     if (restrictedHeading && /Plus or Studio/i.test(restrictedHeading.textContent || '')) {
       restrictedHeading.textContent = 'Paid plan required';
     }
+    var hostEnvForCopy = Cep.getHostEnvironment ? Cep.getHostEnvironment() : null;
+    var isResolveHost = Boolean(hostEnvForCopy && hostEnvForCopy.host === 'RESOLVE');
+    var pluginHostPhrase = isResolveHost ? 'DaVinci Resolve Studio' : 'Adobe Premiere Pro and After Effects';
+
+    var betaCopyNode = document.getElementById('beta-notice-copy');
+    if (betaCopyNode && isResolveHost) {
+      betaCopyNode.textContent = 'The DaVinci Resolve Studio plugin is in beta. You may run into bugs or rough edges while we improve it. Use Settings → Give feedback to report issues.';
+    }
+
     var restrictedCopy = document.getElementById('restricted-copy');
-    if (restrictedCopy && /Plus \(75 GB\) and Studio/i.test(restrictedCopy.textContent || '')) {
-      restrictedCopy.textContent = 'The Adobe Premiere Pro and After Effects plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) workspace plans.';
+    if (restrictedCopy && (isResolveHost || /Plus \(75 GB\) and Studio/i.test(restrictedCopy.textContent || ''))) {
+      restrictedCopy.textContent = 'The ' + pluginHostPhrase + ' plugin is included on Starter (25 GB), Plus (75 GB), and Studio (150 GB) workspace plans.';
     }
     if (el.btnComparePlans && /Plus & Studio/i.test(el.btnComparePlans.textContent || '')) {
       el.btnComparePlans.textContent = 'Compare plans';
+    }
+    var uploadSectionTitle = document.querySelector && document.querySelector('#panel-upload .section-title');
+    if (uploadSectionTitle && isResolveHost) {
+      uploadSectionTitle.textContent = 'Timeline';
+    }
+    if (el.btnStartUpload && isResolveHost) {
+      el.btnStartUpload.textContent = 'Render & Upload Timeline';
     }
 
     var legacyKeyMask = document.getElementById('user-key-mask');

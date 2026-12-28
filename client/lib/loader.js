@@ -6,7 +6,7 @@
  * the signed installer.
  */
 (function (root) {
-  var LOCAL_VERSION = '1.0.8';
+  var LOCAL_VERSION = '1.0.13';
   var REMOTE_BASE = 'https://crewcutindia.github.io/crewcut-plugin/client';
   var OTA_PUBLIC_KEY_PEM = '';
   var CHECK_TIMEOUT_MS = 2500;
@@ -58,6 +58,13 @@
   }
 
   function readLocalMeta() {
+    var cep = getCepBridge();
+    if (cep && typeof cep.readLocalMeta === 'function') {
+      try {
+        var hostMeta = cep.readLocalMeta();
+        if (hostMeta && typeof hostMeta === 'object') return hostMeta;
+      } catch (_) {}
+    }
     var nodeReq = getNodeRequire();
     var extRoot = getExtensionRoot();
     if (!nodeReq || !extRoot) return null;

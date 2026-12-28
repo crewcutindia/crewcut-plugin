@@ -351,7 +351,7 @@ test('stuck hybrid 1.0.5/1.0.8 OTA install gets reinstall prompt and friendly li
   ]);
   const toasts = [];
   const legacyLoader = fs.readFileSync(new URL('../client/lib/loader.js', import.meta.url), 'utf8')
-    .replace("var LOCAL_VERSION = '1.0.8';", "var LOCAL_VERSION = '1.0.5';");
+    .replace(/var LOCAL_VERSION = '[^']+';/, "var LOCAL_VERSION = '1.0.5';");
   const nodeReq = (name) => {
     if (name === 'path') return path.posix;
     if (name === 'fs') return { readFileSync: (p) => files.get(p) };

@@ -104,10 +104,10 @@ test('CSXS manifest, .debug, and classic script tags remain CEP file:// safe', (
   assert.match(manifest, /ExtensionBundleId="in\.crewcut\.nle"/);
   assert.match(manifest, /<Host Name="PPRO"/);
   assert.match(manifest, /<Host Name="AEFT"/);
-  /* CSXS 11.0 (PPRO 22+ / AEFT 22+) is required for Node crypto.verify Ed25519 and modern TLS/Chromium. */
-  assert.match(manifest, /<Host Name="PPRO" Version="\[22\.0,99\.9\]"/);
-  assert.match(manifest, /<Host Name="AEFT" Version="\[22\.0,99\.9\]"/);
-  assert.match(manifest, /<RequiredRuntime Name="CSXS" Version="11\.0"/);
+  /* CSXS 9.0 (PPRO 13+ / AEFT 16+, CC 2019-2026+); loader.js fails closed on Ed25519 verification when Node lacks crypto.verify. */
+  assert.match(manifest, /<Host Name="PPRO" Version="\[13\.0,99\.9\]"/);
+  assert.match(manifest, /<Host Name="AEFT" Version="\[16\.0,99\.9\]"/);
+  assert.match(manifest, /<RequiredRuntime Name="CSXS" Version="9\.0"/);
   assert.match(manifest, /<MainPath>\.\/client\/index\.html<\/MainPath>/);
   assert.match(manifest, /<ScriptPath>\.\/host\/index\.jsx<\/ScriptPath>/);
   assert.match(manifest, /--enable-nodejs/);

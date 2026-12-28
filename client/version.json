@@ -1,11 +1,11 @@
 {
-  "version": "1.0.12",
-  "minLoaderVersion": "1.0.8",
+  "version": "1.0.13",
+  "minLoaderVersion": "1.0.13",
   "name": "CrewCut NLE Extension",
-  "publishedAt": "2026-12-25T10:34:29Z",
-  "changelog": "Hides internal Connection endpoints (Edge Functions URL / Web App Origin) from the link screen while keeping config.json overrides available internally.",
+  "publishedAt": "2026-12-28T19:25:00Z",
+  "changelog": "Native After Effects Render Queue default (no Media Encoder needed), pre-render settings & engine dialog with per-host prefs, CSXS 9+ floor, security hardening, and DaVinci Resolve Studio Electron plugin (in.crewcut.resolve). Reinstall required.",
   "sha256": {
-    "app.js": "c2f3bd169b4e36d32ae5800c16b1bfbeff39f99aadd31ab512e04f7c3cddc7c2",
-    "styles.css": "bf3e1e83bd184f9d9b27fa7e34c7388f85d5347b1d59abbb503126cdd09f4c3c"
+    "app.js": "00d10df89a9c42e87f6aa6e2a821715d31e06a939dad8a00bb924a886250bfb3",
+    "styles.css": "8130f53575fe287b2eabff6c8307fbb03a95272f31dea78d3d14bde95c4dd353"
   }
 }

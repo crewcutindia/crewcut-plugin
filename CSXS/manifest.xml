@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtensionManifest Version="7.0"
                    ExtensionBundleId="in.crewcut.nle"
-                   ExtensionBundleVersion="1.0.12"
+                   ExtensionBundleVersion="1.0.13"
                    ExtensionBundleName="CrewCut"
                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <ExtensionList>
-    <Extension Id="in.crewcut.nle.panel" Version="1.0.12" />
+    <Extension Id="in.crewcut.nle.panel" Version="1.0.13" />
   </ExtensionList>
 
   <ExecutionEnvironment>
     <HostList>
-      <!-- PPRO 22+ / AEFT 22+ ship CSXS 11+ (Node >= 15.9 with crypto.verify Ed25519 support). -->
-      <Host Name="PPRO" Version="[22.0,99.9]" />
-      <Host Name="AEFT" Version="[22.0,99.9]" />
+      <!-- PPRO 13+ (CC 2019+) / AEFT 16+ (CC 2019+) via CSXS 9+. Silent OTA Ed25519 verification fails closed below CSXS 11 (Node < 12). -->
+      <Host Name="PPRO" Version="[13.0,99.9]" />
+      <Host Name="AEFT" Version="[16.0,99.9]" />
     </HostList>
     <LocaleList>
       <Locale Code="All" />
     </LocaleList>
     <RequiredRuntimeList>
-      <!-- CSXS 11 is required for Node crypto.verify (Ed25519), AbortController, and modern TLS/Chromium. -->
-      <RequiredRuntime Name="CSXS" Version="11.0" />
+      <!-- CSXS 9 ships with CC 2019; CSXS 10 = CC 2020; CSXS 11 = CC 2021-2024; CSXS 12 = CC 2025-2026+. -->
+      <RequiredRuntime Name="CSXS" Version="9.0" />
     </RequiredRuntimeList>
   </ExecutionEnvironment>
 

@@ -396,11 +396,65 @@
           aria-controls="status-details"
           title="Show version and update details"
         >
-          v1.0.12
+          v1.0.13
         </button>
         <span id="runtime-status" class="footer-status" role="status" aria-live="polite">Ready</span>
       </footer>
     </div>
+
+    <dialog id="render-settings-dialog" class="beta-notice render-settings-dialog" aria-labelledby="render-settings-title">
+      <h1 id="render-settings-title" class="beta-notice-title">Render settings</h1>
+      <form id="render-settings-form" method="dialog" class="render-settings-form">
+        <fieldset class="render-section">
+          <legend class="render-section-legend">Settings</legend>
+          <label class="render-option-row">
+            <input type="radio" name="renderSettingsMode" id="render-mode-crewcut" value="crewcut" checked autofocus />
+            <span class="render-option-copy">
+              <span class="render-option-title">Use CrewCut's render settings (recommended)</span>
+              <span id="render-mode-crewcut-hint" class="field-hint">H.264 MP4 tuned for client review.</span>
+            </span>
+          </label>
+          <label class="render-option-row">
+            <input type="radio" name="renderSettingsMode" id="render-mode-user" value="user" />
+            <span class="render-option-copy">
+              <span class="render-option-title">Use your settings</span>
+              <span id="render-mode-user-hint" class="field-hint">Keep your editor's current export settings.</span>
+            </span>
+          </label>
+        </fieldset>
+        <fieldset id="render-engine-fieldset" class="render-section" hidden>
+          <legend class="render-section-legend">Render engine</legend>
+          <label class="render-option-row">
+            <input type="radio" name="renderEngine" id="render-engine-ae" value="ae" checked />
+            <span class="render-option-copy">
+              <span class="render-option-title">After Effects (built-in, recommended)</span>
+              <span class="field-hint">Renders directly in After Effects. No Media Encoder needed.</span>
+            </span>
+          </label>
+          <label class="render-option-row">
+            <input type="radio" name="renderEngine" id="render-engine-ame" value="ame" />
+            <span class="render-option-copy">
+              <span class="render-option-title">Adobe Media Encoder</span>
+              <span class="field-hint">Queues the export in Adobe Media Encoder (must be installed).</span>
+            </span>
+          </label>
+          <div id="render-engine-error" class="alert-box alert-error" role="alert" hidden></div>
+        </fieldset>
+        <div class="render-prompt-optout">
+          <label for="render-dont-show-again" class="checkbox-label">
+            <input type="checkbox" id="render-dont-show-again" class="checkbox-input" />
+            <span class="checkbox-text">Don't show this again</span>
+          </label>
+          <p id="render-dont-show-hint" class="field-hint render-dont-show-hint">
+            You can turn this dialog off or back on anytime in Settings.
+          </p>
+        </div>
+        <div class="beta-notice-actions render-settings-actions">
+          <button type="submit" id="btn-render-settings-cancel" value="cancel" class="btn btn-secondary">Cancel</button>
+          <button type="submit" id="btn-render-settings-confirm" value="confirm" class="btn btn-primary">Render &amp; Upload</button>
+        </div>
+      </form>
+    </dialog>
 
     <div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>
     <script defer src="./lib/format.js"></script>
